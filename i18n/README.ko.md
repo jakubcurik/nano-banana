@@ -28,6 +28,7 @@
   <a href="#quick-start">빠른 시작</a> &middot;
   <a href="#gallery">갤러리</a> &middot;
   <a href="#how-it-works">작동 방식</a> &middot;
+  <a href="#for-a-whole-project">프로젝트 전체에 쓰기</a> &middot;
   <a href="#models-and-prices">모델과 가격</a> &middot;
   <a href="#faq">자주 묻는 질문</a>
 </p>
@@ -52,7 +53,9 @@ nano-banana는 Claude Code를 비롯한 코딩 에이전트가 Google의 Nano Ba
 
 에이전트에 히어로 이미지를 요청하면 이미지가 나옵니다. 그런데 "변형을 몇 개 더 시도해 줘"라고 하면, 일반 API 호출은 첫 번째 결과를 보고 있는 동안 4K 이미지를 열두 장쯤 생성해 버릴 수 있습니다. 이미지마다 요금이 청구되는데, 채팅에서는 그 금액을 알 수 없습니다.
 
-이 스킬은 호출 전에 예상 가격을, 호출 후에 thinking 및 입력 토큰까지 포함한 실제 비용을 출력합니다. 예상 비용이 한도(따로 정하지 않으면 0.50 USD)를 넘는 실행은 아무것도 보내기 전에 멈춥니다. 선택한 옵션이 해당 모델에서 지원되는지도 확인하므로, 잘못된 크기나 지원하지 않는 thinking 수준은 API에서 오류가 나는 것이 아니라 로컬에서 먼저 실패합니다. 그 밖에는 에이전트가 따를 짧은 절차를 제공합니다. 이미지를 어디에 쓸지 파악하고, 대상이 실제 사물처럼 보여야 하면 참고 사진을 확보하고, 프롬프트는 영어로 작성하고, 완료라고 하기 전에 결과를 직접 확인합니다.
+이 스킬은 호출 전에 예상 가격을, 호출 후에 thinking 및 입력 토큰까지 포함한 실제 비용을 출력하고, 그날과 그달의 누적 지출도 계속 집계합니다. 예상 비용이 한도(따로 정하지 않으면 0.50 USD)를 넘는 실행은 아무것도 보내기 전에 멈추며, 일일 한도를 정해 두었다면 그날 지출이 그 한도를 넘게 되는 실행도 마찬가지로 멈춥니다. 선택한 옵션이 해당 모델에서 지원되는지도 확인하므로, 잘못된 크기나 지원하지 않는 thinking 수준은 API에서 오류가 나는 것이 아니라 로컬에서 먼저 실패합니다. 그 밖에는 에이전트가 따를 짧은 절차를 제공합니다. 이미지를 어디에 쓸지 파악하고, 대상이 실제 사물처럼 보여야 하면 참고 사진을 확보하고, 프롬프트는 영어로 작성하고, 완료라고 하기 전에 결과를 직접 확인합니다.
+
+버전 2에는 이미지가 여러 장 필요한 프로젝트에 쓸 기능이 더해졌습니다. 모든 이미지를 하나의 스타일로 유지하는 브랜드 키트, 어떤 프롬프트로 만들었는지 기억하는 완성 에셋, 명령 하나로 만드는 파비콘과 앱 아이콘, 변형을 비교하기 위한 번호 붙은 밀착 인화지(contact sheet), 그리고 생성한 모든 이미지를 모아 보는 HTML 갤러리입니다.
 
 <sub>비공식 프로젝트입니다. Google과 제휴 관계가 아니며 Google의 승인을 받지 않았습니다. "Nano Banana"와 "Gemini"는 Google이 자사의 이미지 모델과 API에 붙인 이름입니다.</sub>
 
@@ -150,14 +153,20 @@ uv run --script $S "Make the apple green. Keep everything else the same." --foll
 uv run --script $S "Put this product on a marble table" -i product.jpg -m pro -s 2K
 uv run --script $S "A banner with the text \"Open daily\"" --batch -n 4 --currency EUR
 uv run --script $S --batch-result
-uv run --script $S "Same scene at dusk. Keep everything else the same." --follow-up .cache/nano-banana/20261128-101500-a-flat-illustration-2.png
+uv run --script $S "Same scene at dusk. Keep everything else the same." --follow-up .cache/nano-banana/20261128-101500-a-flat-illustration-2.jpg
+uv run --script $S "A logo for a bakery" -a 1:1 -n 4 --daily-limit 2
 
 F=skills/nano-banana/scripts/finish.py
-uv run --script $F .cache/nano-banana/hero.png --size 1200x630 --format webp
-uv run --script $F .cache/nano-banana/icon.png --transparent
+uv run --script $F .cache/nano-banana/*-a-logo-for-a-bakery-*.jpg --grid
+uv run --script $F .cache/nano-banana/hero.jpg --size 1920x1080 --format webp -o public/hero.webp --lock
+uv run --script $F .cache/nano-banana/hero.jpg --preset og
+uv run --script $F .cache/nano-banana/logo.jpg --transparent --preset icons -o public/
+uv run --script $F photo.jpg --mark 820,310,240,180
+
+uv run --script skills/nano-banana/scripts/gallery.py --open
 ```
 
-이미지는 `.cache/nano-banana/`에 저장되며, 각 이미지 옆에 프롬프트, 옵션, 인터랙션 ID, 호출 시간과 비용이 담긴 `.txt` 파일이 함께 생깁니다. 이 폴더에는 자체 `.gitignore`가 만들어지므로 안의 파일이 git에 들어가지 않습니다.
+이미지는 `.cache/nano-banana/`에 저장되며, 각 이미지 옆에 프롬프트, 옵션, 인터랙션 ID, 호출 시간과 비용이 담긴 `.txt` 파일이 함께 생깁니다. 이 폴더에는 자체 `.gitignore`가 만들어지므로 안의 파일이 git에 들어가지 않습니다. 실행이 끝날 때마다 오늘과 이번 달에 쓴 금액이 표시됩니다.
 
 배치 작업은 최대 8분(`--wait`)까지 기다린 뒤 스크립트가 종료되고, 결과를 받아 오는 방법을 알려 줍니다. `--batch-result`는 작업이 끝났으면 이미지를 저장하며, 다시 실행해도 파일이 중복되지 않습니다.
 
@@ -166,8 +175,8 @@ uv run --script $F .cache/nano-banana/icon.png --transparent
 
 | 옵션 | 의미 |
 |---|---|
-| `-m 2.1 / 2 / pro / lite` | 모델, 기본값은 `2.1` |
-| `-s 512 / 1K / 2K / 4K` | 해상도, 기본값은 `1K` (512는 모델 `2`에서만 가능) |
+| `-m 2.1 / 2 / pro / lite` | 모델, 기본값은 `2.1` 또는 브랜드 키트의 설정 |
+| `-s 512 / 1K / 2K / 4K` | 해상도, 기본값은 `1K` 또는 브랜드 키트의 설정 (512는 모델 `2`에서만 가능) |
 | `-a 16:9` | 화면 비율: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9. 2.1과 2에서는 1:4, 4:1, 1:8, 8:1도 가능 |
 | `-i photo.jpg` | 편집 대상 또는 참고용 입력 이미지, 여러 번 지정 가능, 최대 14장 |
 | `-t minimal / medium / high` | 사고(thinking) 수준, 모델에 따라 다름 |
@@ -185,11 +194,17 @@ uv run --script $F .cache/nano-banana/icon.png --transparent
 | `--batch-result [JOB]` | 배치 작업 결과 받기, 기본값은 출력 폴더에 마지막으로 제출한 작업 |
 | `--estimate` | 예상 가격을 출력하고 종료 |
 | `--max-cost 0.50` | 예상 비용이 이 USD 금액을 넘으면 호출 전에 중단 |
-| `--currency CZK` | 해당 통화로도 가격 표시 (환율은 체코 국립은행 기준) |
+| `--daily-limit 2` | 오늘의 지출에 예상 비용을 더한 금액이 이 USD 금액을 넘으면 호출 전에 중단 (기본값은 꺼짐) |
+| `--no-brand` | 이번 실행에서는 프로젝트의 `.nano-banana.json`을 무시 |
+| `--currency CZK` | 해당 통화로도 가격 표시 (환율은 체코 국립은행 기준, 12시간 동안 캐시) |
 
-`--currency`와 `--max-cost`는 `NANO_BANANA_CURRENCY`와 `NANO_BANANA_MAX_COST`, 또는 `~/.config/nano-banana/config.json`(`{"currency": "EUR", "max_cost": 1}`)에서도 지정할 수 있습니다. 명령줄이 가장 우선이고, 그다음 환경 변수, 마지막이 파일입니다.
+`--currency`, `--max-cost`, `--daily-limit`은 `NANO_BANANA_CURRENCY`, `NANO_BANANA_MAX_COST`, `NANO_BANANA_DAILY_LIMIT`, 또는 `~/.config/nano-banana/config.json`(`{"currency": "EUR", "max_cost": 1, "daily_limit": 3}`)에서도 지정할 수 있습니다. 명령줄이 가장 우선이고, 그다음 환경 변수, 마지막이 파일입니다.
 
-`finish.py`는 `--size WxH`(채우도록 크기를 맞춘 뒤 잘라 내기, `--keep`으로 남길 부분 선택), `--format webp / avif / jpeg / png`, `--quality`, `--transparent [COLOR]`를 지원합니다.
+`--currency`에는 체코 국립은행 일일 환율표에 있는 코드를 쓸 수 있습니다: AUD, BRL, CAD, CHF, CNY, CZK, DKK, EUR, GBP, HKD, HUF, IDR, ILS, INR, ISK, JPY, KRW, MXN, MYR, NOK, NZD, PHP, PLN, RON, SEK, SGD, THB, TRY, USD, XDR, ZAR. 네트워크에 연결되지 않으면 스크립트는 마지막으로 캐시한 환율표를 쓰거나, USD로만 표시합니다.
+
+`finish.py`는 `--size WxH`(채우도록 크기를 맞춘 뒤 잘라 내기, `--keep`으로 남길 부분 선택), `--format webp / avif / jpeg / png`, `--quality`, `--transparent [COLOR]`, `--preset icons / og`, `--background`(Apple 터치 아이콘과 JPEG의 배경 채우기), `--grid`(입력 여러 개), `--mark X,Y,W,H`, `--lock`을 지원합니다.
+
+`gallery.py [FOLDER] [-o page.html] [--open]`은 HTML 갤러리를 만듭니다. 기본값은 `.cache/nano-banana` 안의 `index.html`입니다.
 
 </details>
 
@@ -197,9 +212,22 @@ uv run --script $F .cache/nano-banana/icon.png --transparent
 
 ## 작동 방식
 
-이 스킬은 에이전트가 정해진 순서로 일하게 합니다. 먼저 요청과 프로젝트에서 이미지의 용도를 파악하고, 빠진 것만 묻습니다. 실제 종, 제품, 장소를 보여 줘야 한다면 참고 사진 두세 장을 구하고 사용자에게 확인을 받습니다. 그다음 영어로 프롬프트를 쓰고 가격을 추정합니다. 0.50 USD를 넘으면 스크립트가 스스로 실행을 거부하고, 에이전트는 사용자가 동의할 때만 한도를 올립니다. 이미지가 네 장보다 많을 때도 먼저 묻습니다. 생성한 뒤에는 결과를 살펴보고, 사소한 수정은 처음부터 다시 만들지 않고 후속 편집으로 처리하며, 이미지를 들어갈 페이지에 맞게 자르고 변환할 수도 있습니다.
+이 스킬은 에이전트가 정해진 순서로 일하게 합니다. 먼저 요청과 프로젝트에서 이미지의 용도를 파악하고, 빠진 것만 묻습니다. 실제 종, 제품, 장소를 보여 줘야 한다면 참고 사진 두세 장을 구하고 사용자에게 확인을 받습니다. 그다음 영어로 프롬프트를 쓰고 가격을 추정합니다. 0.50 USD 또는 일일 한도를 넘으면 스크립트가 스스로 실행을 거부하고, 에이전트는 사용자가 동의할 때만 한도를 올립니다. 이미지가 네 장보다 많을 때도 먼저 묻습니다. 생성한 뒤에는 결과를 살펴보고(변형이 여러 개면 번호를 붙인 한 장의 시트로), 사소한 수정은 처음부터 다시 만들지 않고 후속 편집으로 처리하며, 이미지를 들어갈 페이지에 맞게 자르고 변환할 수도 있습니다.
 
 전체 워크플로는 [`SKILL.md`](../skills/nano-banana/SKILL.md)에 있습니다. 프롬프트 템플릿, 편집 템플릿, 흔한 실수 목록은 [`references/prompting.md`](../skills/nano-banana/references/prompting.md)에 있습니다.
+
+<a id="for-a-whole-project"></a>
+
+## 프로젝트 전체에 쓰기
+
+사이트나 앱에 이미지가 여러 장 필요하면, 스킬이 그 이미지들을 하나로 묶어 관리합니다. 자세한 내용은 [`references/project-workflow.md`](../skills/nano-banana/references/project-workflow.md)에 있습니다.
+
+- **브랜드 키트.** 프로젝트의 `.nano-banana.json`에는 스타일, 색상 팔레트, 일관성 규칙, 승인된 참고 이미지, 그리고 기본 모델, 크기, 화면 비율이 들어 있습니다. 에이전트는 모든 프롬프트에 스타일을 넣고, 스크립트는 기본값을 가져옵니다. 키트로는 지출 한도를 바꿀 수 없으므로, 복제한 저장소가 한도를 올릴 수는 없습니다.
+- **에셋 잠금 파일.** `finish.py --lock`은 완성한 에셋마다 프롬프트, 모델과 옵션, 후처리 단계, 원본 이미지의 비용, 체크섬을 `nano-banana.lock.json`에 기록합니다. 경로는 프로젝트 기준 상대 경로로만 남깁니다. 팀원 누구나 이미지가 어떻게 만들어졌는지 볼 수 있고, 리브랜딩 후에 다시 생성할 수도 있습니다.
+- **플레이스홀더.** 코드에서 이미지를 표시해 두면(`data-nano-banana="..."` 또는 `@nano-banana: ...` 주석), 에이전트가 총 가격과 함께 목록을 보여 주고, 한 번의 승인을 받은 뒤 이미지를 생성하고 후처리해서 `src`, `width`, `height`, `alt`를 채웁니다.
+- **아이콘과 소셜 이미지.** `--preset icons`는 정사각형 이미지 한 장으로 favicon.ico, Apple 터치 아이콘, PWA 아이콘을 만들고 HTML과 매니페스트에 넣을 줄을 출력합니다. `--preset og`는 1200 x 630 공유 이미지를 만듭니다.
+- **갤러리.** `gallery.py`는 출력 폴더를 검색, 필터, 후속 편집 계보, 복사 버튼이 있는 HTML 페이지 하나로 만듭니다. 인터넷에서는 아무것도 불러오지 않습니다.
+- **지출.** 과금되는 모든 호출은 모든 프로젝트 바깥, 사용자 컴퓨터의 장부에 기록됩니다. 이 장부로 일별·월별 합계와 `--daily-limit`을 계산하고, 검색 그라운딩 호출을 월 5,000건 무료 한도에 대해 집계하며, 배치 작업은 절대 두 번 세지 않습니다.
 
 <a id="models-and-prices"></a>
 
@@ -222,9 +250,10 @@ uv run --script $F .cache/nano-banana/icon.png --transparent
 - 생성된 모든 이미지에는 눈에 보이지 않는 SynthID 워터마크가 들어갑니다.
 - 모델은 세부 묘사를 지어냅니다. 이미지가 실제 종, 제품, 건물과 일치해야 하면 `-i`로 참고 사진 2-3장을 함께 주세요. 스킬의 워크플로도 이를 필수로 요구합니다.
 - 오류가 나면 스크립트가 다시 시도해도 안전한지 알려 줍니다. 거부된 요청(4xx, 예를 들어 잘못된 옵션, 없는 키, 할당량)은 과금되지 않았습니다. 서버 오류나 타임아웃은 과금되었을 수 있으므로, 스크립트는 스스로 재시도하지 않습니다.
-- 1.1의 실제 테스트에서 모델 2.1의 1K 이미지 한 장은 11.5~17.9초가 걸렸습니다. 셸 호출이 시간 초과로 끊긴 에이전트는 이미 비용을 낸 이미지를 잃게 되므로, 스킬은 충분한 시간을 주거나 긴 작업은 백그라운드에서 실행하라고 안내합니다.
+- 실제 테스트에서 모델 2.1의 1K 이미지 한 장은 11.1~20.5초가 걸렸습니다(호출 13회). 셸 호출이 시간 초과로 끊긴 에이전트는 이미 비용을 낸 이미지를 잃게 되므로, 스킬은 충분한 시간을 주거나 긴 작업은 백그라운드에서 실행하라고 안내합니다.
 - 모델은 투명한 이미지를 반환할 수 없습니다. 결과는 JPEG이고, 투명 배경을 요청하면 가짜 체크무늬를 그립니다. 단색 배경을 요청한 뒤 `finish.py --transparent`로 잘라 내세요. 단색 한 가지만 제거하므로 부드러운 그림자와 그라데이션은 남습니다.
 - `--search`로 만든 결과물을 공개하는 경우 Google은 검색 제안을 표시하도록 요구합니다. 스크립트는 이를 이미지 옆에 저장합니다.
+- 비슷한 것 여러 개 중 하나만 편집하려면 `finish.py --mark`로 모델이 겨냥할 상자를 그려 주세요. 2.1에서 테스트했을 때 모델은 상자를 항상 지우고 편집도 상자 안에서만 했지만, 한 번은 편집을 일부만 했고 한 번은 아무것도 하지 않았습니다. 결과를 확인하세요.
 
 <a id="faq"></a>
 
@@ -237,12 +266,15 @@ CLI는 호출을 수행하고, 그 일을 잘 해냅니다. 이 스킬은 호출
 |---|---|---|
 | 호출 전 가격 추정, 호출 후 실제 비용 | 아니요 | 예 |
 | 한도를 올리기 전까지 비용이 큰 실행은 멈춤 | 아니요 | 예(`--max-cost`) |
+| 오늘과 이번 달 지출, 일일 한도 | 아니요 | 예(`--daily-limit`) |
 | 실패한 호출이 과금되었을 수 있는지 알려 줌 | 아니요 | 예 |
 | 모델에 맞는지 옵션 검사 | 아니요, API가 거부함 | 예 |
 | ID를 복사하지 않는 후속 편집 | 수동 | `--follow-up` |
 | 이미지마다 프롬프트와 옵션을 옆에 저장 | 아니요 | 예 |
 | 배치 결과를 나중 실행에서 받아 오기 | 아니요 | `--batch-result` |
 | 웹용 자르기, 변환, 배경 투명화 | 아니요 | `finish.py` |
+| 파비콘과 앱 아이콘, Open Graph 이미지 | 아니요 | `--preset icons / og` |
+| 프로젝트 스타일과 완성 에셋 기록 | 아니요 | 브랜드 키트, `--lock` |
 | 프롬프트 작성 가이드와 템플릿 | 아니요 | 예 |
 
 CLI는 빠르게 변하는 베타 버전이므로, 선택하기 전에 둘 다 확인해 보세요.

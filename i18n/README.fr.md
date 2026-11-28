@@ -28,6 +28,7 @@
   <a href="#quick-start">Démarrage rapide</a> &middot;
   <a href="#gallery">Galerie</a> &middot;
   <a href="#how-it-works">Fonctionnement</a> &middot;
+  <a href="#for-a-whole-project">Pour tout un projet</a> &middot;
   <a href="#models-and-prices">Modèles et prix</a> &middot;
   <a href="#faq">FAQ</a>
 </p>
@@ -52,7 +53,9 @@ nano-banana est un skill d'agent qui permet à Claude Code et à d'autres agents
 
 Si tu demandes une image d'en-tête à un agent, tu l'obtiens. Si tu lui demandes d'« essayer encore quelques variantes », un simple appel d'API peut lancer une douzaine de générations en 4K pendant que tu regardes encore la première. Chaque image est facturée, et rien dans le chat ne te dit combien.
 
-Ce skill affiche le prix estimé avant chaque appel et le coût réel après, jetons de réflexion et d'entrée compris. Une exécution dont l'estimation dépasse ta limite (0,50 USD sauf si tu en fixes une autre) s'arrête avant que quoi que ce soit ne soit envoyé. Il vérifie tes options par rapport à ce que le modèle choisi accepte : une mauvaise taille ou un niveau de réflexion non pris en charge échoue donc sur ta machine, et non côté API. Pour le reste, il donne à l'agent une routine courte : comprendre à quoi sert l'image, récupérer des photos de référence quand le sujet doit ressembler à quelque chose de réel, écrire le prompt en anglais et regarder le résultat avant de le déclarer terminé.
+Ce skill affiche le prix estimé avant chaque appel et le coût réel après, jetons de réflexion et d'entrée compris, et tient un total cumulé pour la journée et pour le mois. Une exécution dont l'estimation dépasse ta limite (0,50 USD sauf si tu en fixes une autre) s'arrête avant que quoi que ce soit ne soit envoyé, tout comme une exécution qui ferait passer la journée au-dessus de ta limite quotidienne, si tu en as fixé une. Il vérifie tes options par rapport à ce que le modèle choisi accepte : une mauvaise taille ou un niveau de réflexion non pris en charge échoue donc sur ta machine, et non côté API. Pour le reste, il donne à l'agent une routine courte : comprendre à quoi sert l'image, récupérer des photos de référence quand le sujet doit ressembler à quelque chose de réel, écrire le prompt en anglais et regarder le résultat avant de le déclarer terminé.
+
+La version 2 ajoute ce dont a besoin un projet qui compte plus d'une image : un kit de marque qui garde toutes les images dans un même style, des assets finalisés qui se souviennent du prompt dont ils sont issus, les favicons et les icônes d'application en une seule commande, des planches contact numérotées pour comparer les variantes, et une galerie HTML de tout ce qui a été généré.
 
 <sub>Projet non officiel, sans lien avec Google et non approuvé par Google. « Nano Banana » et « Gemini » sont les noms que Google donne à ses modèles d'image et à son API.</sub>
 
@@ -150,14 +153,20 @@ uv run --script $S "Make the apple green. Keep everything else the same." --foll
 uv run --script $S "Put this product on a marble table" -i product.jpg -m pro -s 2K
 uv run --script $S "A banner with the text \"Open daily\"" --batch -n 4 --currency EUR
 uv run --script $S --batch-result
-uv run --script $S "Same scene at dusk. Keep everything else the same." --follow-up .cache/nano-banana/20261128-101500-a-flat-illustration-2.png
+uv run --script $S "Same scene at dusk. Keep everything else the same." --follow-up .cache/nano-banana/20261128-101500-a-flat-illustration-2.jpg
+uv run --script $S "A logo for a bakery" -a 1:1 -n 4 --daily-limit 2
 
 F=skills/nano-banana/scripts/finish.py
-uv run --script $F .cache/nano-banana/hero.png --size 1200x630 --format webp
-uv run --script $F .cache/nano-banana/icon.png --transparent
+uv run --script $F .cache/nano-banana/*-a-logo-for-a-bakery-*.jpg --grid
+uv run --script $F .cache/nano-banana/hero.jpg --size 1920x1080 --format webp -o public/hero.webp --lock
+uv run --script $F .cache/nano-banana/hero.jpg --preset og
+uv run --script $F .cache/nano-banana/logo.jpg --transparent --preset icons -o public/
+uv run --script $F photo.jpg --mark 820,310,240,180
+
+uv run --script skills/nano-banana/scripts/gallery.py --open
 ```
 
-Les images sont enregistrées dans `.cache/nano-banana/`, chacune à côté d'un fichier `.txt` contenant le prompt, les options, l'ID d'interaction, la durée de l'appel et son coût. Le dossier reçoit son propre `.gitignore`, donc rien de son contenu ne finit dans git.
+Les images sont enregistrées dans `.cache/nano-banana/`, chacune à côté d'un fichier `.txt` contenant le prompt, les options, l'ID d'interaction, la durée de l'appel et son coût. Le dossier reçoit son propre `.gitignore`, donc rien de son contenu ne finit dans git. Chaque exécution se termine par ce que tu as dépensé aujourd'hui et ce mois-ci.
 
 Un job batch attend au plus 8 minutes (`--wait`), puis le script s'arrête et t'indique comment récupérer le résultat. `--batch-result` enregistre les images une fois le job terminé ; le relancer ne les duplique pas.
 
@@ -166,8 +175,8 @@ Un job batch attend au plus 8 minutes (`--wait`), puis le script s'arrête et t'
 
 | Option | Signification |
 |---|---|
-| `-m 2.1 / 2 / pro / lite` | modèle, `2.1` par défaut |
-| `-s 512 / 1K / 2K / 4K` | résolution, `1K` par défaut (512 uniquement sur le modèle `2`) |
+| `-m 2.1 / 2 / pro / lite` | modèle, `2.1` par défaut ou celui du kit de marque |
+| `-s 512 / 1K / 2K / 4K` | résolution, `1K` par défaut ou celle du kit de marque (512 uniquement sur le modèle `2`) |
 | `-a 16:9` | format d'image : 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9 ; aussi 1:4, 4:1, 1:8, 8:1 sur 2.1 et 2 |
 | `-i photo.jpg` | image d'entrée pour une modification ou comme référence, répétable, 14 maximum |
 | `-t minimal / medium / high` | niveau de réflexion, selon le modèle |
@@ -185,11 +194,17 @@ Un job batch attend au plus 8 minutes (`--wait`), puis le script s'arrête et t'
 | `--batch-result [JOB]` | récupérer un job batch, par défaut le dernier envoyé dans le dossier de sortie |
 | `--estimate` | afficher l'estimation du prix et s'arrêter |
 | `--max-cost 0.50` | s'arrêter avant l'appel si l'estimation dépasse ce montant en USD |
-| `--currency CZK` | afficher aussi les prix dans cette devise (taux de la Banque nationale tchèque) |
+| `--daily-limit 2` | s'arrêter avant l'appel si les dépenses du jour plus l'estimation dépassent ce montant en USD (désactivé par défaut) |
+| `--no-brand` | ignorer le `.nano-banana.json` du projet pour cette exécution |
+| `--currency CZK` | afficher aussi les prix dans cette devise (taux de la Banque nationale tchèque, mis en cache 12 heures) |
 
-`--currency` et `--max-cost` peuvent aussi venir de `NANO_BANANA_CURRENCY` et `NANO_BANANA_MAX_COST`, ou de `~/.config/nano-banana/config.json` (`{"currency": "EUR", "max_cost": 1}`). La ligne de commande l'emporte, puis l'environnement, puis le fichier.
+`--currency`, `--max-cost` et `--daily-limit` peuvent aussi venir de `NANO_BANANA_CURRENCY`, `NANO_BANANA_MAX_COST` et `NANO_BANANA_DAILY_LIMIT`, ou de `~/.config/nano-banana/config.json` (`{"currency": "EUR", "max_cost": 1, "daily_limit": 3}`). La ligne de commande l'emporte, puis l'environnement, puis le fichier.
 
-`finish.py` accepte `--size WxH` (remplissage puis recadrage, `--keep` choisit la partie conservée), `--format webp / avif / jpeg / png`, `--quality` et `--transparent [COLOR]`.
+`--currency` accepte les codes du tableau quotidien de la Banque nationale tchèque : AUD, BRL, CAD, CHF, CNY, CZK, DKK, EUR, GBP, HKD, HUF, IDR, ILS, INR, ISK, JPY, KRW, MXN, MYR, NOK, NZD, PHP, PLN, RON, SEK, SGD, THB, TRY, USD, XDR, ZAR. Sans réseau, le script utilise le dernier tableau mis en cache, ou n'affiche que l'USD.
+
+`finish.py` accepte `--size WxH` (remplissage puis recadrage, `--keep` choisit la partie conservée), `--format webp / avif / jpeg / png`, `--quality`, `--transparent [COLOR]`, `--preset icons / og`, `--background` (remplissage pour l'icône Apple touch et le JPEG), `--grid` (plusieurs entrées), `--mark X,Y,W,H` et `--lock`.
+
+`gallery.py [FOLDER] [-o page.html] [--open]` écrit la galerie HTML, par défaut `index.html` dans `.cache/nano-banana`.
 
 </details>
 
@@ -197,9 +212,22 @@ Un job batch attend au plus 8 minutes (`--wait`), puis le script s'arrête et t'
 
 ## Fonctionnement
 
-Le skill fait travailler l'agent dans un ordre précis. Il déduit d'abord à quoi sert l'image à partir de ta demande et de ton projet, et ne pose de questions que sur ce qui manque. Si elle doit montrer une espèce, un produit ou un lieu réels, il trouve deux ou trois photos de référence et te les fait confirmer. Il écrit ensuite le prompt en anglais et estime le prix. Au-delà de 0,50 USD, le script refuse lui-même de tourner, et l'agent ne relève la limite qu'avec ton accord ; il demande aussi avant plus de quatre images. Après la génération, il regarde le résultat, corrige les détails par un suivi plutôt que de tout recommencer, et peut recadrer et convertir l'image pour la page à laquelle elle est destinée.
+Le skill fait travailler l'agent dans un ordre précis. Il déduit d'abord à quoi sert l'image à partir de ta demande et de ton projet, et ne pose de questions que sur ce qui manque. Si elle doit montrer une espèce, un produit ou un lieu réels, il trouve deux ou trois photos de référence et te les fait confirmer. Il écrit ensuite le prompt en anglais et estime le prix. Au-delà de 0,50 USD, ou au-delà de ta limite quotidienne, le script refuse lui-même de tourner, et l'agent ne relève la limite qu'avec ton accord ; il demande aussi avant plus de quatre images. Après la génération, il regarde le résultat (plusieurs variantes sur une seule planche numérotée), corrige les détails par un suivi plutôt que de tout recommencer, et peut recadrer et convertir l'image pour la page à laquelle elle est destinée.
 
 Le workflow complet est dans [`SKILL.md`](../skills/nano-banana/SKILL.md). Les modèles de prompts, les modèles de modifications et une liste d'erreurs courantes se trouvent dans [`references/prompting.md`](../skills/nano-banana/references/prompting.md).
+
+<a id="for-a-whole-project"></a>
+
+## Pour tout un projet
+
+Quand un site ou une application a besoin de plus d'une image, le skill les garde cohérentes entre elles. Les détails se trouvent dans [`references/project-workflow.md`](../skills/nano-banana/references/project-workflow.md).
+
+- **Kit de marque.** Un `.nano-banana.json` dans le projet contient le style, la palette, les règles de cohérence, les images de référence approuvées ainsi que le modèle, la taille et le format d'image par défaut. L'agent inscrit le style dans chaque prompt ; le script reprend les valeurs par défaut. Un kit ne peut pas modifier tes limites de dépenses, donc un dépôt cloné ne peut pas les relever.
+- **Lockfile des assets.** `finish.py --lock` consigne chaque asset finalisé dans `nano-banana.lock.json` : le prompt, le modèle et les options, les étapes de finition, le coût de l'image source et une somme de contrôle, avec uniquement des chemins relatifs au projet. N'importe qui dans l'équipe peut voir comment une image a été faite et la régénérer après un changement d'identité visuelle.
+- **Emplacements réservés.** Marque les images dans le code (`data-nano-banana="..."` ou un commentaire `@nano-banana: ...`) : l'agent les liste avec un prix total, attend un seul feu vert, les génère et les finalise, puis remplit `src`, `width`, `height` et `alt`.
+- **Icônes et images de partage.** `--preset icons` produit favicon.ico, l'icône Apple touch et les icônes PWA à partir d'une seule image carrée, et affiche les lignes HTML et de manifeste ; `--preset og` produit l'image de partage en 1200 x 630.
+- **Galerie.** `gallery.py` transforme le dossier de sortie en une seule page HTML avec recherche, filtres, filiation des suivis et boutons de copie. Elle ne charge rien depuis Internet.
+- **Dépenses.** Chaque appel facturé est inscrit dans un registre sur ta machine, en dehors de tout projet. Il alimente les totaux du jour et du mois ainsi que `--daily-limit`, décompte les appels avec ancrage dans la recherche sur les 5 000 gratuits par mois, et ne compte jamais deux fois un job batch.
 
 <a id="models-and-prices"></a>
 
@@ -222,9 +250,10 @@ Les prix et les données des modèles sont dans [`models.json`](../skills/nano-b
 - Chaque image générée porte un filigrane invisible SynthID.
 - Le modèle invente des détails. Quand une image doit correspondre à une espèce, un produit ou un bâtiment réel, donne-lui 2-3 photos de référence avec `-i`. Le workflow du skill y tient.
 - Après une erreur, le script dit si une nouvelle tentative est sans risque. Une requête refusée (4xx : mauvaise option, clé manquante, quota) n'a pas été facturée. Une erreur serveur ou un délai dépassé a pu l'être, c'est pourquoi le script ne réessaie jamais de lui-même.
-- Lors des tests réels de la 1.1, une image 1K avec le modèle 2.1 a pris 11,5 à 17,9 secondes. Un agent dont l'appel shell expire perd une image déjà payée, c'est pourquoi le skill lui dit de prévoir assez de temps ou de lancer les longs jobs en arrière-plan.
+- Lors des tests réels, une image 1K avec le modèle 2.1 a pris 11,1 à 20,5 secondes (13 appels). Un agent dont l'appel shell expire perd une image déjà payée, c'est pourquoi le skill lui dit de prévoir assez de temps ou de lancer les longs jobs en arrière-plan.
 - Le modèle ne peut pas renvoyer d'image transparente : il livre du JPEG et, si on lui demande de la transparence, il peint un faux damier. Demande un fond uni et détoure-le avec `finish.py --transparent`, qui supprime une couleur unie ; les ombres douces et les dégradés restent.
 - Si tu publies un résultat obtenu avec `--search`, Google exige d'afficher ses suggestions de recherche. Le script les enregistre à côté de l'image.
+- Pour modifier un objet parmi plusieurs objets semblables, `finish.py --mark` dessine un cadre que le modèle doit viser. Lors d'un test sur 2.1, le modèle a toujours retiré le cadre et gardé la modification à l'intérieur, mais une fois il n'a fait qu'une partie de la modification et une fois rien du tout. Vérifie le résultat.
 
 <a id="faq"></a>
 
@@ -237,12 +266,15 @@ Le CLI fait l'appel, et il le fait bien. Ce skill ajoute ce qui entoure l'appel.
 |---|---|---|
 | Estimation du prix avant, coût réel après | non | oui |
 | Les exécutions coûteuses s'arrêtent tant que tu ne relèves pas la limite | non | oui (`--max-cost`) |
+| Dépenses du jour et du mois, limite quotidienne | non | oui (`--daily-limit`) |
 | Dit si un appel échoué a pu être facturé | non | oui |
 | Options vérifiées par rapport au modèle | non, l'API les rejette | oui |
 | Modifications de suivi sans recopier d'ID | manuel | `--follow-up` |
 | Prompt et options enregistrés à côté de chaque image | non | oui |
 | Résultats batch récupérables lors d'une exécution ultérieure | non | `--batch-result` |
 | Recadrage, conversion et détourage pour le web | non | `finish.py` |
+| Favicon et icônes d'application, image Open Graph | non | `--preset icons / og` |
+| Style du projet et registre des assets finalisés | non | kit de marque, `--lock` |
 | Guide de prompting et modèles | non | oui |
 
 Le CLI est en bêta et évolue vite, vérifie donc les deux avant de choisir.

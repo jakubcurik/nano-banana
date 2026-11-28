@@ -114,6 +114,16 @@ Keep everything else in the image exactly the same, preserving the original styl
 lighting, and composition.
 ```
 
+**Changing a marked area** (one of several similar things, or an edit that must stay in one place)
+
+Draw a box on a copy with `finish.py photo.jpg --mark X,Y,W,H` (left, top, width, height in pixels, with some margin) and pass the copy with `-i`:
+```
+Using the provided image, edit only the area inside the red box: [the edit]. Do not change
+anything outside the red box. Remove the red box, so that no marks remain visible in the
+final image.
+```
+Google does not document this for the API, but its Gemini app has the same idea as "Mark up", and the VPEBench benchmark (edits drawn on the image) scores Nano Banana 2 well on finding the marked place (3.08 of 4) and weaker on carrying out the edit (2.18 of 4). In a test on 2.1 (28 Nov 2026, three edits, one run each, box against a text-only description): the box never stayed in the result, and the edit stayed inside the box where the text-only edit spilled onto the next shelf; but once the model did only part of the edit, and once it did nothing except remove the box. Text alone failed the same edit too. Keep the box tight, check the result against the original, and rerun or describe the edit more concretely when nothing changed.
+
 **Converting to another style**
 ```
 Transform the provided photograph of [subject] into the artistic style of [style].

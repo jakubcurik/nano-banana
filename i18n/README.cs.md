@@ -28,6 +28,7 @@
   <a href="#rychlý-start">Rychlý start</a> &middot;
   <a href="#galerie">Galerie</a> &middot;
   <a href="#jak-to-funguje">Jak to funguje</a> &middot;
+  <a href="#pro-celý-projekt">Pro celý projekt</a> &middot;
   <a href="#modely-a-ceny">Modely a ceny</a> &middot;
   <a href="#časté-otázky">Časté otázky</a>
 </p>
@@ -52,7 +53,9 @@ nano-banana je skill pro agenty, díky kterému Claude Code a další programova
 
 Když agenta požádáš o úvodní obrázek, dostaneš ho. Když ale řekneš "zkus ještě pár variant", obyčejné volání API může spustit tucet generování ve 4K, zatímco ty se pořád díváš na první výsledek. Každý obrázek se platí a v chatu se nikde nedozvíš, kolik.
 
-Tenhle skill před každým voláním vypíše odhad ceny a po něm skutečnou cenu, včetně tokenů za přemýšlení a vstup. Běh, jehož odhad přesáhne tvůj limit (0,50 USD, pokud nenastavíš jiný), se zastaví dřív, než se cokoli odešle. Zkontroluje, jestli zvolený model tvé volby umí, takže špatná velikost nebo nepodporovaná úroveň přemýšlení selže na tvém počítači a ne až na API. Agentovi navíc dává krátký postup: zjistit, k čemu obrázek je, sehnat referenční fotky, když má předmět vypadat jako něco skutečného, napsat prompt anglicky a výsledek si prohlédnout, než ho označí za hotový.
+Tenhle skill před každým voláním vypíše odhad ceny a po něm skutečnou cenu, včetně tokenů za přemýšlení a vstup, a průběžně sčítá útratu za den a za měsíc. Běh, jehož odhad přesáhne tvůj limit (0,50 USD, pokud nenastavíš jiný), se zastaví dřív, než se cokoli odešle. Stejně tak běh, se kterým by denní útrata přesáhla tvůj denní limit, pokud si ho nastavíš. Zkontroluje, jestli zvolený model tvé volby umí, takže špatná velikost nebo nepodporovaná úroveň přemýšlení selže na tvém počítači a ne až na API. Agentovi navíc dává krátký postup: zjistit, k čemu obrázek je, sehnat referenční fotky, když má předmět vypadat jako něco skutečného, napsat prompt anglicky a výsledek si prohlédnout, než ho označí za hotový.
+
+Verze 2 přidává, co potřebuje projekt s víc než jedním obrázkem: brand kit, který drží všechny obrázky v jednom stylu, hotové assety, které si pamatují prompt, ze kterého vznikly, favicony a ikony aplikace jedním příkazem, očíslované kontaktní archy pro porovnání variant a HTML galerii všeho, co vzniklo.
 
 <sub>Neoficiální projekt. Nijak nesouvisí s Googlem a Google ho nepodporuje. "Nano Banana" a "Gemini" jsou názvy Googlu pro jeho obrazové modely a API.</sub>
 
@@ -144,14 +147,20 @@ uv run --script $S "Make the apple green. Keep everything else the same." --foll
 uv run --script $S "Put this product on a marble table" -i product.jpg -m pro -s 2K
 uv run --script $S "A banner with the text \"Open daily\"" --batch -n 4 --currency CZK
 uv run --script $S --batch-result
-uv run --script $S "Same scene at dusk. Keep everything else the same." --follow-up .cache/nano-banana/20261128-101500-a-flat-illustration-2.png
+uv run --script $S "Same scene at dusk. Keep everything else the same." --follow-up .cache/nano-banana/20261128-101500-a-flat-illustration-2.jpg
+uv run --script $S "A logo for a bakery" -a 1:1 -n 4 --daily-limit 2
 
 F=skills/nano-banana/scripts/finish.py
-uv run --script $F .cache/nano-banana/hero.png --size 1200x630 --format webp
-uv run --script $F .cache/nano-banana/icon.png --transparent
+uv run --script $F .cache/nano-banana/*-a-logo-for-a-bakery-*.jpg --grid
+uv run --script $F .cache/nano-banana/hero.jpg --size 1920x1080 --format webp -o public/hero.webp --lock
+uv run --script $F .cache/nano-banana/hero.jpg --preset og
+uv run --script $F .cache/nano-banana/logo.jpg --transparent --preset icons -o public/
+uv run --script $F photo.jpg --mark 820,310,240,180
+
+uv run --script skills/nano-banana/scripts/gallery.py --open
 ```
 
-Obrázky se ukládají do `.cache/nano-banana/`, každý vedle souboru `.txt` s promptem, volbami, ID interakce, délkou volání a cenou. Složka dostane vlastní `.gitignore`, takže nic z ní neskončí v gitu.
+Obrázky se ukládají do `.cache/nano-banana/`, každý vedle souboru `.txt` s promptem, volbami, ID interakce, délkou volání a cenou. Složka dostane vlastní `.gitignore`, takže nic z ní neskončí v gitu. Každý běh na konci vypíše, kolik jsi utratil dnes a tento měsíc.
 
 Dávková úloha čeká nejvýš 8 minut (`--wait`), pak skript skončí a napíše, jak výsledek vyzvednout. `--batch-result` uloží obrázky, jakmile je úloha hotová; když ho spustíš znovu, soubory se nezdvojí.
 
@@ -160,8 +169,8 @@ Dávková úloha čeká nejvýš 8 minut (`--wait`), pak skript skončí a napí
 
 | Volba | Význam |
 |---|---|
-| `-m 2.1 / 2 / pro / lite` | model, výchozí `2.1` |
-| `-s 512 / 1K / 2K / 4K` | rozlišení, výchozí `1K` (512 jen u modelu `2`) |
+| `-m 2.1 / 2 / pro / lite` | model, výchozí `2.1` nebo ten z brand kitu |
+| `-s 512 / 1K / 2K / 4K` | rozlišení, výchozí `1K` nebo to z brand kitu (512 jen u modelu `2`) |
 | `-a 16:9` | poměr stran: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9; u 2.1 a 2 i 1:4, 4:1, 1:8, 8:1 |
 | `-i foto.jpg` | vstupní obrázek k úpravě nebo jako vzor, lze opakovat, nejvýš 14 |
 | `-t minimal / medium / high` | úroveň přemýšlení, podle modelu |
@@ -179,19 +188,36 @@ Dávková úloha čeká nejvýš 8 minut (`--wait`), pak skript skončí a napí
 | `--batch-result [JOB]` | vyzvedne dávkovou úlohu, výchozí je poslední odeslaná do výstupní složky |
 | `--estimate` | vypíše odhad ceny a skončí |
 | `--max-cost 0.50` | zastaví se před voláním, když odhad přesáhne tolik USD |
-| `--currency CZK` | ukáže ceny i v jiné měně (kurz z ČNB) |
+| `--daily-limit 2` | zastaví se před voláním, když dnešní útrata plus odhad přesáhne tolik USD (výchozí je vypnutý) |
+| `--no-brand` | v tomto běhu ignoruje `.nano-banana.json` projektu |
+| `--currency CZK` | ukáže ceny i v jiné měně (kurz z ČNB, uložený na 12 hodin) |
 
-`--currency` a `--max-cost` můžou přijít i z `NANO_BANANA_CURRENCY` a `NANO_BANANA_MAX_COST`, nebo ze souboru `~/.config/nano-banana/config.json` (`{"currency": "CZK", "max_cost": 1}`). Přednost má příkazová řádka, pak proměnné prostředí, pak soubor.
+`--currency`, `--max-cost` a `--daily-limit` můžou přijít i z `NANO_BANANA_CURRENCY`, `NANO_BANANA_MAX_COST` a `NANO_BANANA_DAILY_LIMIT`, nebo ze souboru `~/.config/nano-banana/config.json` (`{"currency": "CZK", "max_cost": 1, "daily_limit": 3}`). Přednost má příkazová řádka, pak proměnné prostředí, pak soubor.
 
-`finish.py` umí `--size WxH` (vyplnění a ořez, `--keep` určí, která část zůstane), `--format webp / avif / jpeg / png`, `--quality` a `--transparent [COLOR]`.
+`--currency` bere kódy z denního kurzovního lístku ČNB: AUD, BRL, CAD, CHF, CNY, CZK, DKK, EUR, GBP, HKD, HUF, IDR, ILS, INR, ISK, JPY, KRW, MXN, MYR, NOK, NZD, PHP, PLN, RON, SEK, SGD, THB, TRY, USD, XDR, ZAR. Bez sítě skript použije naposledy uložený lístek, nebo ukáže jen USD.
+
+`finish.py` umí `--size WxH` (vyplnění a ořez, `--keep` určí, která část zůstane), `--format webp / avif / jpeg / png`, `--quality`, `--transparent [COLOR]`, `--preset icons / og`, `--background` (výplň pro Apple touch icon a JPEG), `--grid` (víc vstupů), `--mark X,Y,W,H` a `--lock`.
+
+`gallery.py [FOLDER] [-o page.html] [--open]` vytvoří HTML galerii, výchozí je `index.html` v `.cache/nano-banana`.
 
 </details>
 
 ## Jak to funguje
 
-Skill nutí agenta pracovat v pevném pořadí. Nejdřív ze zadání a z projektu zjistí, k čemu obrázek je, a zeptá se jen na to, co chybí. Když má ukazovat skutečný druh, produkt nebo místo, sežene dvě nebo tři referenční fotky a nechá si je od tebe potvrdit. Potom napíše prompt anglicky a odhadne cenu. Nad 0,50 USD skript sám odmítne běžet a agent limit zvýší, až když souhlasíš; před víc než čtyřmi obrázky se také zeptá. Po vygenerování výsledek prohlédne, drobnosti opraví navázáním, místo aby generoval znovu od začátku, a umí obrázek oříznout a převést pro stránku, na kterou patří.
+Skill nutí agenta pracovat v pevném pořadí. Nejdřív ze zadání a z projektu zjistí, k čemu obrázek je, a zeptá se jen na to, co chybí. Když má ukazovat skutečný druh, produkt nebo místo, sežene dvě nebo tři referenční fotky a nechá si je od tebe potvrdit. Potom napíše prompt anglicky a odhadne cenu. Nad 0,50 USD nebo nad tvým denním limitem skript sám odmítne běžet a agent limit zvýší, až když souhlasíš; před víc než čtyřmi obrázky se také zeptá. Po vygenerování výsledek prohlédne (víc variant na jednom očíslovaném archu), drobnosti opraví navázáním, místo aby generoval znovu od začátku, a umí obrázek oříznout a převést pro stránku, na kterou patří.
 
 Celý postup je v [`SKILL.md`](../skills/nano-banana/SKILL.md). Šablony promptů, šablony úprav a seznam častých chyb najdeš v [`references/prompting.md`](../skills/nano-banana/references/prompting.md).
+
+## Pro celý projekt
+
+Když web nebo aplikace potřebuje víc obrázků, skill je drží pohromadě. Podrobnosti najdeš v [`references/project-workflow.md`](../skills/nano-banana/references/project-workflow.md).
+
+- **Brand kit.** Soubor `.nano-banana.json` v projektu obsahuje styl, paletu, pravidla konzistence, schválené referenční obrázky a výchozí model, velikost a poměr stran. Agent styl zapíše do každého promptu, skript převezme výchozí hodnoty. Kit nemůže měnit tvoje limity útraty, takže je nezvýší ani naklonovaný repozitář.
+- **Lockfile assetů.** `finish.py --lock` zapíše každý hotový asset do `nano-banana.lock.json`: prompt, model a volby, kroky úprav, cenu zdrojového obrázku a kontrolní součet, a to jen s cestami relativními k projektu. Kdokoli v týmu tak vidí, jak obrázek vznikl, a po rebrandingu ho může vygenerovat znovu.
+- **Zástupné obrázky.** Označ obrázky v kódu (`data-nano-banana="..."` nebo komentářem `@nano-banana: ...`) a agent je vypíše i s celkovou cenou, počká na jeden souhlas, vygeneruje je a upraví a doplní `src`, `width`, `height` a `alt`.
+- **Ikony a obrázky pro sociální sítě.** `--preset icons` udělá z jednoho čtvercového obrázku favicon.ico, Apple touch icon a ikony pro PWA a vypíše řádky do HTML a manifestu; `--preset og` udělá obrázek pro sdílení 1200 x 630.
+- **Galerie.** `gallery.py` udělá z výstupní složky jednu HTML stránku s hledáním, filtry, historií navazujících úprav a tlačítky pro kopírování. Nic nenačítá z internetu.
+- **Útrata.** Každé placené volání se zapíše do evidence na tvém počítači, mimo všechny projekty. Z ní se počítají denní a měsíční součty i `--daily-limit`, započítávají se volání s vyhledáváním do bezplatných 5 000 měsíčně a dávková úloha se nikdy nezapočítá dvakrát.
 
 ## Modely a ceny
 
@@ -212,9 +238,10 @@ Ceny a údaje o modelech jsou v [`models.json`](../skills/nano-banana/scripts/mo
 - Každý vygenerovaný obrázek nese neviditelný vodoznak SynthID.
 - Model si vymýšlí detaily. Když má obrázek odpovídat skutečnému druhu, produktu nebo budově, dej mu přes `-i` 2-3 referenční fotky. Postup skillu na tom trvá.
 - Po chybě skript řekne, jestli je bezpečné to zkusit znovu. Odmítnutý požadavek (4xx, třeba špatná volba, chybějící klíč nebo vyčerpaná kvóta) se neúčtoval. Chyba serveru nebo vypršení času se zaúčtovat mohly, proto skript nikdy neopakuje sám od sebe.
-- Při živém ověření verze 1.1 trval jeden obrázek 1K na modelu 2.1 11,5-17,9 sekundy. Agent, kterému vyprší časový limit příkazu, přijde o obrázek, který už zaplatil, proto mu skill říká, ať nechá dost času nebo dlouhé úlohy pustí na pozadí.
+- Při živém ověření trval jeden obrázek 1K na modelu 2.1 11,1-20,5 sekundy (13 volání). Agent, kterému vyprší časový limit příkazu, přijde o obrázek, který už zaplatil, proto mu skill říká, ať nechá dost času nebo dlouhé úlohy pustí na pozadí.
 - Model neumí vrátit průhledný obrázek: dodává JPEG a když o průhlednost požádáš, namaluje falešnou šachovnici. Řekni si o čisté pozadí a odstraň ho přes `finish.py --transparent`, který smaže jednu plochou barvu; měkké stíny a přechody zůstanou.
 - Pokud zveřejníš výstup vytvořený přes `--search`, Google vyžaduje zobrazit návrhy vyhledávání. Skript je ukládá vedle obrázku.
+- Když chceš upravit jednu z několika podobných věcí, `finish.py --mark` nakreslí rámeček, na který se model zaměří. V testu na 2.1 model rámeček vždycky odstranil a úpravu udělal uvnitř něj, jednou ji ale provedl jen zčásti a jednou vůbec. Výsledek zkontroluj.
 
 ## Časté otázky
 
@@ -225,12 +252,15 @@ CLI provede volání a dělá to dobře. Tenhle skill přidává to, co se děje
 |---|---|---|
 | Odhad ceny předem, skutečná cena potom | ne | ano |
 | Drahý běh se zastaví, dokud nezvýšíš limit | ne | ano (`--max-cost`) |
+| Útrata za dnešek a tento měsíc, denní limit | ne | ano (`--daily-limit`) |
 | Řekne, jestli neúspěšné volání mohlo být zaúčtované | ne | ano |
 | Volby zkontrolované podle modelu | ne, odmítne je až API | ano |
 | Navazující úpravy bez opisování ID | ručně | `--follow-up` |
 | Prompt a volby uložené vedle každého obrázku | ne | ano |
 | Výsledky dávky vyzvednutelné v dalším běhu | ne | `--batch-result` |
 | Ořez, převod a průhledné pozadí pro web | ne | `finish.py` |
+| Favicon a ikony aplikace, obrázek pro Open Graph | ne | `--preset icons / og` |
+| Styl projektu a záznam hotových assetů | ne | brand kit, `--lock` |
 | Průvodce prompty a šablony | ne | ano |
 
 CLI je beta a rychle se mění, takže před volbou zkontroluj obojí.

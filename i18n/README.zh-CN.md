@@ -28,6 +28,7 @@
   <a href="#quick-start">快速开始</a> &middot;
   <a href="#gallery">示例图库</a> &middot;
   <a href="#how-it-works">工作原理</a> &middot;
+  <a href="#for-a-whole-project">用于整个项目</a> &middot;
   <a href="#models-and-prices">模型与价格</a> &middot;
   <a href="#faq">常见问题</a>
 </p>
@@ -52,7 +53,9 @@ nano-banana 是一个 agent skill，让 Claude Code 和其他编程 agent 可以
 
 让 agent 做一张首图，它就会给你一张。但如果你说“再多试几个版本”，直接调用 API 可能在你还在看第一张图时，就已经跑完十几张 4K 图。每张图都要付费，而聊天窗口里完全看不出花了多少。
 
-这个 skill 会在每次调用前打印预估价格，调用后打印实际费用，包括思考和输入 token。如果预估超过你的上限（默认 0.50 美元，可自行设置），运行会在发送任何请求之前停止。它还会对照所选模型支持的范围检查你的选项，所以错误的尺寸或不支持的思考级别会在你本机就报错，而不是等到 API 才失败。除此之外，它给 agent 一套简短的流程：先弄清图片的用途；如果画面要像真实的东西，就先找参考照片；用英文写 prompt；最后看一眼结果再宣布完成。
+这个 skill 会在每次调用前打印预估价格，调用后打印实际费用，包括思考和输入 token，并累计当天和当月的总花费。如果预估超过你的上限（默认 0.50 美元，可自行设置），运行会在发送任何请求之前停止；如果你设置了每日上限，而这次运行会让当天的花费超出它，同样会停止。它还会对照所选模型支持的范围检查你的选项，所以错误的尺寸或不支持的思考级别会在你本机就报错，而不是等到 API 才失败。除此之外，它给 agent 一套简短的流程：先弄清图片的用途；如果画面要像真实的东西，就先找参考照片；用英文写 prompt；最后看一眼结果再宣布完成。
+
+第 2 版补上了需要不止一张图的项目所需的功能：让所有图片保持同一风格的品牌套件；记得自己由哪个 prompt 生成的成品素材；一条命令生成 favicon 和应用图标；用于比较多个版本的带编号对比图；以及汇总所有生成结果的 HTML 图库。
 
 <sub>非官方项目，与 Google 无关联，也未获得 Google 认可。“Nano Banana”和“Gemini”是 Google 对其图像模型和 API 的命名。</sub>
 
@@ -150,14 +153,20 @@ uv run --script $S "Make the apple green. Keep everything else the same." --foll
 uv run --script $S "Put this product on a marble table" -i product.jpg -m pro -s 2K
 uv run --script $S "A banner with the text \"Open daily\"" --batch -n 4 --currency EUR
 uv run --script $S --batch-result
-uv run --script $S "Same scene at dusk. Keep everything else the same." --follow-up .cache/nano-banana/20261128-101500-a-flat-illustration-2.png
+uv run --script $S "Same scene at dusk. Keep everything else the same." --follow-up .cache/nano-banana/20261128-101500-a-flat-illustration-2.jpg
+uv run --script $S "A logo for a bakery" -a 1:1 -n 4 --daily-limit 2
 
 F=skills/nano-banana/scripts/finish.py
-uv run --script $F .cache/nano-banana/hero.png --size 1200x630 --format webp
-uv run --script $F .cache/nano-banana/icon.png --transparent
+uv run --script $F .cache/nano-banana/*-a-logo-for-a-bakery-*.jpg --grid
+uv run --script $F .cache/nano-banana/hero.jpg --size 1920x1080 --format webp -o public/hero.webp --lock
+uv run --script $F .cache/nano-banana/hero.jpg --preset og
+uv run --script $F .cache/nano-banana/logo.jpg --transparent --preset icons -o public/
+uv run --script $F photo.jpg --mark 820,310,240,180
+
+uv run --script skills/nano-banana/scripts/gallery.py --open
 ```
 
-图片保存在 `.cache/nano-banana/` 中，每张图旁边有一个 `.txt` 文件，记录 prompt、选项、交互 ID、调用耗时和费用。这个文件夹会带上自己的 `.gitignore`，里面的内容不会进入 git。
+图片保存在 `.cache/nano-banana/` 中，每张图旁边有一个 `.txt` 文件，记录 prompt、选项、交互 ID、调用耗时和费用。这个文件夹会带上自己的 `.gitignore`，里面的内容不会进入 git。每次运行结束时都会显示你今天和本月花了多少。
 
 批处理任务最多等待 8 分钟（`--wait`），之后脚本退出并告诉你如何取回结果。任务完成后，`--batch-result` 会保存图片；再运行一次也不会重复保存。
 
@@ -166,8 +175,8 @@ uv run --script $F .cache/nano-banana/icon.png --transparent
 
 | 选项 | 含义 |
 |---|---|
-| `-m 2.1 / 2 / pro / lite` | 模型，默认 `2.1` |
-| `-s 512 / 1K / 2K / 4K` | 分辨率，默认 `1K`（512 仅限模型 `2`） |
+| `-m 2.1 / 2 / pro / lite` | 模型，默认 `2.1` 或品牌套件中设定的模型 |
+| `-s 512 / 1K / 2K / 4K` | 分辨率，默认 `1K` 或品牌套件中设定的分辨率（512 仅限模型 `2`） |
 | `-a 16:9` | 宽高比：1:1、2:3、3:2、3:4、4:3、4:5、5:4、9:16、16:9、21:9；2.1 和 2 还支持 1:4、4:1、1:8、8:1 |
 | `-i photo.jpg` | 用于编辑或作为参考的输入图片，可重复使用，最多 14 张 |
 | `-t minimal / medium / high` | 思考级别，取决于模型 |
@@ -185,11 +194,17 @@ uv run --script $F .cache/nano-banana/icon.png --transparent
 | `--batch-result [JOB]` | 取回批处理任务，默认取输出文件夹里最后提交的那个 |
 | `--estimate` | 打印价格预估后停止 |
 | `--max-cost 0.50` | 预估超过这么多美元时，在调用前停止 |
-| `--currency CZK` | 同时用该货币显示价格（汇率来自捷克国家银行） |
+| `--daily-limit 2` | 今天已花费的金额加上本次预估超过这么多美元时，在调用前停止（默认关闭） |
+| `--no-brand` | 本次运行忽略项目里的 `.nano-banana.json` |
+| `--currency CZK` | 同时用该货币显示价格（汇率来自捷克国家银行，缓存 12 小时） |
 
-`--currency` 和 `--max-cost` 也可以来自 `NANO_BANANA_CURRENCY` 和 `NANO_BANANA_MAX_COST`，或来自 `~/.config/nano-banana/config.json`（`{"currency": "EUR", "max_cost": 1}`）。命令行优先，其次是环境变量，最后是文件。
+`--currency`、`--max-cost` 和 `--daily-limit` 也可以来自 `NANO_BANANA_CURRENCY`、`NANO_BANANA_MAX_COST` 和 `NANO_BANANA_DAILY_LIMIT`，或来自 `~/.config/nano-banana/config.json`（`{"currency": "EUR", "max_cost": 1, "daily_limit": 3}`）。命令行优先，其次是环境变量，最后是文件。
 
-`finish.py` 支持 `--size WxH`（铺满后裁切，`--keep` 选择保留哪一部分）、`--format webp / avif / jpeg / png`、`--quality` 和 `--transparent [COLOR]`。
+`--currency` 接受捷克国家银行每日汇率表中的货币代码：AUD、BRL、CAD、CHF、CNY、CZK、DKK、EUR、GBP、HKD、HUF、IDR、ILS、INR、ISK、JPY、KRW、MXN、MYR、NOK、NZD、PHP、PLN、RON、SEK、SGD、THB、TRY、USD、XDR、ZAR。没有网络时，脚本会使用上次缓存的汇率表，否则只显示美元。
+
+`finish.py` 支持 `--size WxH`（铺满后裁切，`--keep` 选择保留哪一部分）、`--format webp / avif / jpeg / png`、`--quality`、`--transparent [COLOR]`、`--preset icons / og`、`--background`（Apple touch 图标和 JPEG 的填充色）、`--grid`（多张输入图）、`--mark X,Y,W,H` 和 `--lock`。
+
+`gallery.py [FOLDER] [-o page.html] [--open]` 生成 HTML 图库，默认是 `.cache/nano-banana` 里的 `index.html`。
 
 </details>
 
@@ -197,9 +212,22 @@ uv run --script $F .cache/nano-banana/icon.png --transparent
 
 ## 工作原理
 
-这个 skill 让 agent 按固定顺序工作。它先从你的请求和项目里推断图片的用途，只问缺少的信息。如果图片要呈现真实存在的物种、产品或地点，它会找两三张参考照片，并请你确认。然后用英文写 prompt 并估算价格。超过 0.50 美元时脚本本身会拒绝运行，agent 只有在你同意后才会提高上限；要生成四张以上的图片时它也会先问你。生成之后，它会查看结果，小问题用 follow-up 修改，而不是重新生成，还可以按目标页面裁切和转换图片。
+这个 skill 让 agent 按固定顺序工作。它先从你的请求和项目里推断图片的用途，只问缺少的信息。如果图片要呈现真实存在的物种、产品或地点，它会找两三张参考照片，并请你确认。然后用英文写 prompt 并估算价格。超过 0.50 美元或超出你的每日上限时，脚本本身会拒绝运行，agent 只有在你同意后才会提高上限；要生成四张以上的图片时它也会先问你。生成之后，它会查看结果（多个版本放在一张带编号的对比图上），小问题用 follow-up 修改，而不是重新生成，还可以按目标页面裁切和转换图片。
 
 完整流程见 [`SKILL.md`](../skills/nano-banana/SKILL.md)。prompt 模板、编辑模板和常见错误清单在 [`references/prompting.md`](../skills/nano-banana/references/prompting.md)。
+
+<a id="for-a-whole-project"></a>
+
+## 用于整个项目
+
+当一个网站或应用需要不止一张图片时，这个 skill 会把它们统一管理起来。详细说明见 [`references/project-workflow.md`](../skills/nano-banana/references/project-workflow.md)。
+
+- **品牌套件。** 项目里的 `.nano-banana.json` 保存风格、配色、一致性规则、认可的参考图片，以及默认的模型、尺寸和宽高比。agent 会把风格写进每个 prompt，脚本则采用这些默认值。品牌套件不能修改你的花费上限，所以克隆来的仓库也无法提高它们。
+- **素材锁定文件。** `finish.py --lock` 会把每个成品素材记录到 `nano-banana.lock.json`：prompt、模型和选项、后期处理步骤、源图片的费用和校验和，路径一律相对于项目。团队里的任何人都能看到一张图是怎么做出来的，品牌更新后也能重新生成。
+- **占位图。** 在代码里标出需要的图片（`data-nano-banana="..."` 或注释 `@nano-banana: ...`），agent 会列出它们并给出总价，等你一次确认后再生成并处理，最后填好 `src`、`width`、`height` 和 `alt`。
+- **图标和社交分享图。** `--preset icons` 用一张方形图片生成 favicon.ico、Apple touch 图标和 PWA 图标，并打印对应的 HTML 和 manifest 代码行；`--preset og` 生成 1200 x 630 的分享图。
+- **图库。** `gallery.py` 把输出文件夹变成一个 HTML 页面，带搜索、筛选、follow-up 衍生关系和复制按钮。它不从网上加载任何内容。
+- **花费记录。** 每次计费的调用都会记入你本机上的一本账，位置在所有项目之外。它用于计算每日和每月总额以及 `--daily-limit`，把带搜索的调用计入每月 5000 次免费额度，批处理任务也不会被重复计算。
 
 <a id="models-and-prices"></a>
 
@@ -222,9 +250,10 @@ uv run --script $F .cache/nano-banana/icon.png --transparent
 - 每张生成的图片都带有不可见的 SynthID 水印。
 - 模型会编造细节。当图片需要与真实的物种、产品或建筑一致时，用 `-i` 给它 2-3 张参考照片。这个 skill 的流程就是坚持这么做。
 - 出错后，脚本会说明重试是否安全。被拒绝的请求（4xx，比如选项错误、缺少密钥或配额用完）没有计费。服务器错误或超时可能已经计费，所以脚本从不自动重试。
-- 在 1.1 的实测中，模型 2.1 生成一张 1K 图片用了 11.5-17.9 秒。如果 agent 的 shell 调用超时被中断，就会丢掉一张已经付费的图片，所以 skill 会提醒它留足时间，或把长任务放到后台运行。
+- 在实测中，模型 2.1 生成一张 1K 图片用了 11.1-20.5 秒（13 次调用）。如果 agent 的 shell 调用超时被中断，就会丢掉一张已经付费的图片，所以 skill 会提醒它留足时间，或把长任务放到后台运行。
 - 模型无法返回透明图片：它输出的是 JPEG，要求透明背景时会画出一个假的棋盘格。请要求纯色背景，再用 `finish.py --transparent` 抠图，它只去掉一种纯色，柔和的阴影和渐变会保留。
 - 如果你要发布用 `--search` 生成的内容，Google 要求展示它的搜索建议。脚本会把这些建议保存在图片旁边。
+- 如果要编辑几个相似物体中的某一个，可以用 `finish.py --mark` 画一个方框，让模型对准它。在 2.1 上的测试中，模型每次都去掉了方框，并且只在框内做修改，但有一次只完成了部分修改，还有一次什么都没改。请检查结果。
 
 <a id="faq"></a>
 
@@ -237,12 +266,15 @@ CLI 负责发出调用，而且做得不错。这个 skill 补充的是调用前
 |---|---|---|
 | 调用前预估价格，调用后显示实际费用 | 否 | 是 |
 | 超过上限的高价运行会停下，直到你提高上限 | 否 | 是（`--max-cost`） |
+| 今日和本月花费、每日上限 | 否 | 是（`--daily-limit`） |
 | 说明失败的调用是否可能已计费 | 否 | 是 |
 | 按模型检查选项 | 否，由 API 拒绝 | 是 |
 | 后续编辑无需复制 ID | 手动 | `--follow-up` |
 | 每张图旁边保存 prompt 和选项 | 否 | 是 |
 | 批处理结果可在之后的运行中取回 | 否 | `--batch-result` |
 | 为网页裁切、转换和去背景 | 否 | `finish.py` |
+| favicon 和应用图标、Open Graph 分享图 | 否 | `--preset icons / og` |
+| 项目统一风格和成品素材记录 | 否 | 品牌套件、`--lock` |
 | prompt 指南和模板 | 否 | 是 |
 
 CLI 还是 beta 版，变化很快，所以选之前请两个都看一下。

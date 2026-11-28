@@ -28,6 +28,7 @@
   <a href="#quick-start">クイックスタート</a> &middot;
   <a href="#gallery">ギャラリー</a> &middot;
   <a href="#how-it-works">仕組み</a> &middot;
+  <a href="#for-a-whole-project">プロジェクト全体で使う</a> &middot;
   <a href="#models-and-prices">モデルと料金</a> &middot;
   <a href="#faq">よくある質問</a>
 </p>
@@ -52,7 +53,9 @@ nano-banana は、Claude Code などのコーディングエージェントが G
 
 エージェントにヒーロー画像を頼めば、1枚作ってくれます。ただ「バリエーションをもう少し試して」と頼むと、素の API 呼び出しでは、最初の1枚をまだ眺めているうちに 4K の生成が12回ほど走ることがあります。画像は1枚ごとに課金されますが、チャットのどこにも金額は表示されません。
 
-このスキルは、呼び出しの前に見積もり価格を、呼び出しの後に thinking と入力のトークンを含めた実際の費用を表示します。見積もりが上限（別の値を設定しない限り 0.50 USD）を超える実行は、何も送信しないうちに止まります。指定したオプションが選んだモデルで使えるかも事前にチェックするので、サイズの間違いや未対応の thinking レベルは、API ではなく手元のマシン上で失敗します。それ以外の部分では、エージェントに短い手順を与えます。画像の用途を把握する、被写体が実在のものに似ている必要があるときは参考写真を集める、プロンプトは英語で書く、結果を確認してから完了とする、という流れです。
+このスキルは、呼び出しの前に見積もり価格を、呼び出しの後に thinking と入力のトークンを含めた実際の費用を表示し、その日とその月の累計も記録します。見積もりが上限（別の値を設定しない限り 0.50 USD）を超える実行は、何も送信しないうちに止まります。1日の上限を設定していれば、その日の合計が上限を超えてしまう実行も同じように止まります。指定したオプションが選んだモデルで使えるかも事前にチェックするので、サイズの間違いや未対応の thinking レベルは、API ではなく手元のマシン上で失敗します。それ以外の部分では、エージェントに短い手順を与えます。画像の用途を把握する、被写体が実在のものに似ている必要があるときは参考写真を集める、プロンプトは英語で書く、結果を確認してから完了とする、という流れです。
+
+バージョン 2 では、複数の画像を使うプロジェクトに必要な機能が加わりました。すべての画像を1つのスタイルにそろえるブランドキット、元になったプロンプトを覚えている完成アセット、1つのコマンドで作れるファビコンとアプリアイコン、バリエーションを見比べるための番号付きコンタクトシート、生成した画像をすべてまとめた HTML ギャラリーです。
 
 <sub>非公式です。Google とは無関係で、Google による承認も受けていません。「Nano Banana」と「Gemini」は、Google が画像モデルと API につけている名称です。</sub>
 
@@ -150,14 +153,20 @@ uv run --script $S "Make the apple green. Keep everything else the same." --foll
 uv run --script $S "Put this product on a marble table" -i product.jpg -m pro -s 2K
 uv run --script $S "A banner with the text \"Open daily\"" --batch -n 4 --currency EUR
 uv run --script $S --batch-result
-uv run --script $S "Same scene at dusk. Keep everything else the same." --follow-up .cache/nano-banana/20261128-101500-a-flat-illustration-2.png
+uv run --script $S "Same scene at dusk. Keep everything else the same." --follow-up .cache/nano-banana/20261128-101500-a-flat-illustration-2.jpg
+uv run --script $S "A logo for a bakery" -a 1:1 -n 4 --daily-limit 2
 
 F=skills/nano-banana/scripts/finish.py
-uv run --script $F .cache/nano-banana/hero.png --size 1200x630 --format webp
-uv run --script $F .cache/nano-banana/icon.png --transparent
+uv run --script $F .cache/nano-banana/*-a-logo-for-a-bakery-*.jpg --grid
+uv run --script $F .cache/nano-banana/hero.jpg --size 1920x1080 --format webp -o public/hero.webp --lock
+uv run --script $F .cache/nano-banana/hero.jpg --preset og
+uv run --script $F .cache/nano-banana/logo.jpg --transparent --preset icons -o public/
+uv run --script $F photo.jpg --mark 820,310,240,180
+
+uv run --script skills/nano-banana/scripts/gallery.py --open
 ```
 
-画像は `.cache/nano-banana/` に保存され、それぞれの隣に、プロンプト、オプション、インタラクション ID、呼び出しの所要時間と費用を記した `.txt` ファイルが置かれます。このフォルダには専用の `.gitignore` が作られるので、中身が git に入ることはありません。
+画像は `.cache/nano-banana/` に保存され、それぞれの隣に、プロンプト、オプション、インタラクション ID、呼び出しの所要時間と費用を記した `.txt` ファイルが置かれます。このフォルダには専用の `.gitignore` が作られるので、中身が git に入ることはありません。実行の最後には毎回、今日と今月の支出額が表示されます。
 
 バッチジョブは最大8分（`--wait`）待ち、その後スクリプトは終了して結果の受け取り方を表示します。`--batch-result` はジョブが完了していれば画像を保存します。もう一度実行してもファイルは重複しません。
 
@@ -166,8 +175,8 @@ uv run --script $F .cache/nano-banana/icon.png --transparent
 
 | オプション | 意味 |
 |---|---|
-| `-m 2.1 / 2 / pro / lite` | モデル。デフォルトは `2.1` |
-| `-s 512 / 1K / 2K / 4K` | 解像度。デフォルトは `1K`（512 はモデル `2` のみ） |
+| `-m 2.1 / 2 / pro / lite` | モデル。デフォルトは `2.1`、ブランドキットがあればその値 |
+| `-s 512 / 1K / 2K / 4K` | 解像度。デフォルトは `1K`、ブランドキットがあればその値（512 はモデル `2` のみ） |
 | `-a 16:9` | アスペクト比: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9。2.1 と 2 では 1:4, 4:1, 1:8, 8:1 も使えます |
 | `-i photo.jpg` | 編集用、または参考用の入力画像。複数指定でき、最大14枚 |
 | `-t minimal / medium / high` | thinking レベル。モデルによって異なります |
@@ -185,11 +194,17 @@ uv run --script $F .cache/nano-banana/icon.png --transparent
 | `--batch-result [JOB]` | バッチジョブの結果を受け取る。デフォルトは出力フォルダに最後に送信したジョブ |
 | `--estimate` | 見積もり価格を表示して終了する |
 | `--max-cost 0.50` | 見積もりがこの USD を超えるときは呼び出し前に止める |
-| `--currency CZK` | この通貨でも価格を表示する（レートはチェコ国立銀行のもの） |
+| `--daily-limit 2` | 今日の支出に見積もりを足した額がこの USD を超えるときは呼び出し前に止める（デフォルトはオフ） |
+| `--no-brand` | この実行ではプロジェクトの `.nano-banana.json` を無視する |
+| `--currency CZK` | この通貨でも価格を表示する（レートはチェコ国立銀行のもので、12時間キャッシュされます） |
 
-`--currency` と `--max-cost` は、`NANO_BANANA_CURRENCY` と `NANO_BANANA_MAX_COST`、または `~/.config/nano-banana/config.json`（`{"currency": "EUR", "max_cost": 1}`）からも指定できます。優先順位はコマンドライン、環境変数、ファイルの順です。
+`--currency`、`--max-cost`、`--daily-limit` は、`NANO_BANANA_CURRENCY`、`NANO_BANANA_MAX_COST`、`NANO_BANANA_DAILY_LIMIT`、または `~/.config/nano-banana/config.json`（`{"currency": "EUR", "max_cost": 1, "daily_limit": 3}`）からも指定できます。優先順位はコマンドライン、環境変数、ファイルの順です。
 
-`finish.py` は `--size WxH`（埋めるように拡大縮小して切り抜き、`--keep` で残す部分を選ぶ）、`--format webp / avif / jpeg / png`、`--quality`、`--transparent [COLOR]` に対応しています。
+`--currency` に使えるのは、チェコ国立銀行の日次レート表にある通貨コードです: AUD, BRL, CAD, CHF, CNY, CZK, DKK, EUR, GBP, HKD, HUF, IDR, ILS, INR, ISK, JPY, KRW, MXN, MYR, NOK, NZD, PHP, PLN, RON, SEK, SGD, THB, TRY, USD, XDR, ZAR。ネットワークにつながらないときは、最後にキャッシュしたレート表を使うか、USD だけを表示します。
+
+`finish.py` は `--size WxH`（埋めるように拡大縮小して切り抜き、`--keep` で残す部分を選ぶ）、`--format webp / avif / jpeg / png`、`--quality`、`--transparent [COLOR]`、`--preset icons / og`、`--background`（Apple touch icon と JPEG の背景色）、`--grid`（複数の入力）、`--mark X,Y,W,H`、`--lock` に対応しています。
+
+`gallery.py [FOLDER] [-o page.html] [--open]` は HTML ギャラリーを書き出します。デフォルトの出力先は `.cache/nano-banana` の `index.html` です。
 
 </details>
 
@@ -197,9 +212,22 @@ uv run --script $F .cache/nano-banana/icon.png --transparent
 
 ## 仕組み
 
-このスキルは、エージェントを決まった順序で動かします。まず、依頼内容とプロジェクトから画像の用途を読み取り、足りない点だけを尋ねます。実在する種、製品、場所を描く必要がある場合は、参考写真を2〜3枚用意し、あなたに確認してもらいます。次に英語でプロンプトを書いて料金を見積もります。0.50 USD を超える場合はスクリプト自体が実行を拒否し、エージェントはあなたが同意したときだけ上限を引き上げます。5枚以上生成する場合も先に確認します。生成後は結果を確認し、細かい修正はやり直さずに follow-up で行い、掲載するページに合わせて画像を切り抜いたり変換したりもできます。
+このスキルは、エージェントを決まった順序で動かします。まず、依頼内容とプロジェクトから画像の用途を読み取り、足りない点だけを尋ねます。実在する種、製品、場所を描く必要がある場合は、参考写真を2〜3枚用意し、あなたに確認してもらいます。次に英語でプロンプトを書いて料金を見積もります。0.50 USD を超える場合や1日の上限を超える場合はスクリプト自体が実行を拒否し、エージェントはあなたが同意したときだけ上限を引き上げます。5枚以上生成する場合も先に確認します。生成後は結果を確認し（複数のバリエーションは番号付きの1枚のシートにまとめて見ます）、細かい修正はやり直さずに follow-up で行い、掲載するページに合わせて画像を切り抜いたり変換したりもできます。
 
 ワークフロー全体は [`SKILL.md`](../skills/nano-banana/SKILL.md) にあります。プロンプトのテンプレート、編集用テンプレート、よくある間違いの一覧は [`references/prompting.md`](../skills/nano-banana/references/prompting.md) にあります。
+
+<a id="for-a-whole-project"></a>
+
+## プロジェクト全体で使う
+
+サイトやアプリに複数の画像が必要なとき、スキルはそれらをひとまとまりとして扱います。詳しくは [`references/project-workflow.md`](../skills/nano-banana/references/project-workflow.md) にあります。
+
+- **ブランドキット。** プロジェクトに置いた `.nano-banana.json` に、スタイル、配色、一貫性のためのルール、承認済みの参考画像、デフォルトのモデル・サイズ・アスペクト比をまとめます。エージェントはスタイルをすべてのプロンプトに書き込み、スクリプトはデフォルト値を使います。キットから支出の上限は変えられないので、クローンしたリポジトリが上限を引き上げることはありません。
+- **アセットのロックファイル。** `finish.py --lock` は、完成したアセットを1つずつ `nano-banana.lock.json` に記録します。内容はプロンプト、モデルとオプション、仕上げの手順、元画像の費用、チェックサムで、パスはすべてプロジェクトからの相対パスです。チームの誰でも画像の作り方を確認でき、リブランドの後に作り直すこともできます。
+- **プレースホルダー。** コードの中で画像に印をつけておくと（`data-nano-banana="..."` またはコメント `@nano-banana: ...`）、エージェントがそれを合計金額つきで一覧にし、1回の了承を待ってから生成と仕上げを行い、`src`、`width`、`height`、`alt` を埋めます。
+- **アイコンと SNS 用画像。** `--preset icons` は1枚の正方形の画像から favicon.ico、Apple touch icon、PWA アイコンを作り、HTML とマニフェストに書く行を表示します。`--preset og` は 1200 x 630 のシェア用画像を作ります。
+- **ギャラリー。** `gallery.py` は出力フォルダを、検索、フィルター、follow-up の系譜、コピーボタンを備えた1つの HTML ページにします。インターネットからは何も読み込みません。
+- **支出。** 課金された呼び出しはすべて、どのプロジェクトにも属さない手元のマシン上の台帳に記録されます。この台帳が1日と1か月の合計や `--daily-limit` の元になり、検索グラウンディング付きの呼び出しは月5,000件の無料枠に数えられます。バッチジョブが二重に数えられることはありません。
 
 <a id="models-and-prices"></a>
 
@@ -222,9 +250,10 @@ uv run --script $F .cache/nano-banana/icon.png --transparent
 - 生成された画像にはすべて、目に見えない SynthID の透かしが入ります。
 - モデルは細部を勝手に作り出します。実在の種、製品、建物に合わせた画像が必要なときは、`-i` で参考写真を2〜3枚渡してください。このスキルのワークフローでも、それを必須にしています。
 - エラーの後、スクリプトは再試行しても安全かどうかを表示します。拒否されたリクエスト（4xx。オプションの誤り、キーの不足、クォータなど）は課金されていません。サーバーエラーやタイムアウトは課金されている可能性があるため、スクリプトは自動で再試行しません。
-- 1.1 の実機確認では、モデル 2.1 で 1K の画像1枚に 11.5〜17.9 秒かかりました。シェル呼び出しがタイムアウトしたエージェントは、支払い済みの画像を失います。そのためスキルは、十分な時間を確保するか、長いジョブはバックグラウンドで実行するよう指示します。
+- 実機確認では、モデル 2.1 で 1K の画像1枚に 11.1〜20.5 秒かかりました（13回の呼び出し）。シェル呼び出しがタイムアウトしたエージェントは、支払い済みの画像を失います。そのためスキルは、十分な時間を確保するか、長いジョブはバックグラウンドで実行するよう指示します。
 - モデルは透過画像を返せません。出力は JPEG で、透過を頼むと偽の市松模様を描きます。無地の背景を指定し、`finish.py --transparent` で切り抜いてください。単色を1色だけ取り除くので、柔らかい影やグラデーションは残ります。
 - `--search` で作った出力を公開する場合、Google は検索候補の表示を義務づけています。スクリプトは、それを画像の隣に保存します。
+- 似たものがいくつかあるうちの1つだけを編集したいときは、`finish.py --mark` でモデルが狙う場所に枠を描けます。2.1 でのテストでは、モデルは毎回枠を消して編集を枠の中に収めましたが、編集が一部だけだったことが1回、何も変わらなかったことが1回ありました。結果は必ず確認してください。
 
 <a id="faq"></a>
 
@@ -237,12 +266,15 @@ CLI は API 呼び出しを行い、その点はしっかりこなします。�
 |---|---|---|
 | 事前の価格見積もり、事後の実費 | なし | あり |
 | 上限を上げるまで高額な実行は止まる | なし | あり（`--max-cost`） |
+| 今日と今月の支出、1日の上限 | なし | あり（`--daily-limit`） |
 | 失敗した呼び出しが課金された可能性を示す | なし | あり |
 | オプションをモデルに照らして検証 | なし（API が拒否する） | あり |
 | ID をコピーせずに続きの編集 | 手動 | `--follow-up` |
 | 各画像の隣にプロンプトとオプションを保存 | なし | あり |
 | バッチの結果を後の実行で受け取れる | なし | `--batch-result` |
 | Web 用の切り抜き、変換、背景の透過 | なし | `finish.py` |
+| ファビコンとアプリアイコン、Open Graph 画像 | なし | `--preset icons / og` |
+| プロジェクトのスタイルと完成アセットの記録 | なし | ブランドキット、`--lock` |
 | プロンプトのガイドとテンプレート | なし | あり |
 
 CLI はベータ版で変化が速いので、選ぶ前に両方を確認してください。
