@@ -8,8 +8,10 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -18,10 +20,24 @@ SCRIPT = Path(__file__).resolve().parent.parent / "skills" / "nano-banana" / "sc
 spec = importlib.util.spec_from_file_location("generate", SCRIPT)
 generate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(generate)
+nb_shared = generate.nb_shared
 
+# The spending ledger and the exchange-rate cache go to a throwaway folder, never to the real user folders.
+STATE = tempfile.TemporaryDirectory()
+ISOLATED = {"NANO_BANANA_STATE_DIR": str(Path(STATE.name) / "state"),
+            "NANO_BANANA_CACHE_DIR": str(Path(STATE.name) / "cache")}
+os.environ.update(ISOLATED)
 
 NO_CONFIG = Path(__file__).resolve().parent / "no-such-config.json"
-CLEAN_ENV = {k: v for k, v in os.environ.items() if not k.startswith("NANO_BANANA_")}
+CLEAN_ENV = {**{k: v for k, v in os.environ.items() if not k.startswith("NANO_BANANA_")}, **ISOLATED}
+
+
+def tearDownModule():
+    STATE.cleanup()
+
+
+def reset_ledger():
+    nb_shared.ledger_path().unlink(missing_ok=True)
 
 
 def parse(*argv):
@@ -611,10 +627,14 @@ class FileTests(unittest.TestCase):
         chosen = self.dir / "assets"
         generate.prepare_out_dir(chosen, False)
         self.assertFalse((chosen / ".gitignore").exists())
-        existing = self.dir / "existing"
+        existing = self.dir / "existing"  # e.g. an agent saved a prompt file there first
         existing.mkdir()
-        generate.prepare_out_dir(existing, True)  # only a folder the script creates gets one
-        self.assertFalse((existing / ".gitignore").exists())
+        (existing / "prompt.txt").write_text("x", encoding="utf-8")
+        generate.prepare_out_dir(existing, True)
+        self.assertEqual((existing / ".gitignore").read_text(encoding="utf-8"), "*\n")
+        (existing / ".gitignore").write_text("custom\n", encoding="utf-8")
+        generate.prepare_out_dir(existing, True)  # an existing .gitignore is never overwritten
+        self.assertEqual((existing / ".gitignore").read_text(encoding="utf-8"), "custom\n")
 
     def test_input_images_above_the_size_limit_are_refused(self):
         big = self.dir / "big.png"
@@ -683,6 +703,269 @@ class FileTests(unittest.TestCase):
         self.assertTrue(text.startswith("# model 2.1 | 1K | aspect 16:9 | with search | follows v1_old | id v1_new"))
         self.assertIn("\nA red apple\n", text)
         self.assertIn("<div>s</div>", text)
+
+    def test_sidecar_keeps_input_paths_and_the_brand_kit(self):
+        image = self.dir / "x.jpg"
+        args = parse("Edit", "-i", __file__)
+        args.brand_path = "/proj/.nano-banana.json"
+        generate.save_sidecar(image, args, "v1_new")
+        meta = nb_shared.read_sidecar(image)
+        self.assertEqual(meta["inputs"], [__file__])
+        self.assertEqual(meta["brand"], "/proj/.nano-banana.json")
+
+
+class InputTests(unittest.TestCase):
+    def test_missing_prompt_file_is_a_clean_error(self):
+        result, _, err = run_main("--prompt-file", "no/such/prompt.txt")
+        self.assertIn("Cannot read the prompt file no/such/prompt.txt", str(result))
+        self.assertNotIn("Traceback", err)
+
+    def test_mime_types_by_extension(self):
+        for name, mime in (("a.avif", "image/avif"), ("a.WEBP", "image/webp"), ("a.JPG", "image/jpeg"),
+                           ("a.png", "image/png"), ("a.heic", "image/heic")):
+            self.assertEqual(generate.input_mime(name), mime, name)
+
+    def test_avif_result_can_be_followed_up(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "hero.avif"
+            image.write_bytes(b"x")
+            generate.save_sidecar(image, parse("x"), "v1_avif")
+            self.assertEqual(generate.resolve_interaction(str(image), tmp), "v1_avif")
+            with self.assertRaises(SystemExit) as missing:  # an .avif path is read as a file, not as an ID
+                generate.resolve_interaction(str(Path(tmp) / "gone.avif"), tmp)
+            self.assertIn("gone.txt is missing", str(missing.exception.code))
+
+
+CNB_TABLE = """27.11.2026 #229
+země|měna|množství|kód|kurz
+EMU|euro|1|EUR|24,250
+Japonsko|jen|100|JPY|15,000
+USA|dolar|1|USD|22,000
+"""
+
+
+class ExchangeRateTests(unittest.TestCase):
+    def setUp(self):
+        self.cache = nb_shared.cache_dir() / generate.CNB_CACHE_FILE
+        self.cache.unlink(missing_ok=True)
+
+    def tearDown(self):
+        self.cache.unlink(missing_ok=True)
+
+    def test_rate_and_cache(self):
+        calls = []
+        fetch = lambda: calls.append(1) or CNB_TABLE  # noqa: E731
+        rate, label = generate.fx_rate("eur", fetch)
+        self.assertAlmostEqual(rate, 22 / 24.25)
+        self.assertEqual(label, "CNB rate of 27.11.2026")
+        self.assertAlmostEqual(generate.fx_rate("JPY", fetch)[0], 22 / 0.15)
+        self.assertEqual(len(calls), 1)  # the second call used the cache
+        self.assertIsNone(generate.fx_rate("XXX", fetch))
+        self.assertEqual(generate.fx_rate("usd"), (1.0, "USD"))
+
+    def test_cache_expires_by_file_age_not_by_the_table_date(self):
+        generate.fx_rate("EUR", lambda: CNB_TABLE)
+        old = time.time() - generate.CNB_TTL_SECONDS - 60
+        os.utime(self.cache, (old, old))
+        newer = CNB_TABLE.replace("27.11.2026", "28.11.2026").replace("22,000", "20,000")
+        self.assertEqual(generate.fx_rate("EUR", lambda: newer)[1], "CNB rate of 28.11.2026")
+        self.assertEqual(generate.fx_rate("EUR", lambda: CNB_TABLE)[1], "CNB rate of 28.11.2026")  # fresh again
+
+    def test_offline_uses_an_old_cache_with_a_note_or_nothing(self):
+        def offline():
+            raise OSError("no network")
+
+        self.assertIsNone(generate.fx_rate("EUR", offline))
+        generate.fx_rate("EUR", lambda: CNB_TABLE)
+        old = time.time() - 3 * 24 * 3600
+        os.utime(self.cache, (old, old))
+        rate, label = generate.fx_rate("EUR", offline)
+        self.assertAlmostEqual(rate, 22 / 24.25)
+        self.assertIn("cached copy, the CNB was unreachable", label)
+
+    def test_garbage_is_not_cached(self):
+        self.assertIsNone(generate.fx_rate("EUR", lambda: "<html>maintenance</html>"))
+        self.assertFalse(self.cache.exists())
+
+
+class LedgerTests(unittest.TestCase):
+    def setUp(self):
+        reset_ledger()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        reset_ledger()
+
+    def run_count(self, client, *argv):
+        return RunTests.run_count(self, client, *argv)
+
+    def test_every_call_is_logged_with_its_real_cost(self):
+        code, out, _ = self.run_count(fake_client(image_response(1), image_response(2)), "-n", "2", "--search")
+        self.assertEqual(code, 0)
+        records = nb_shared.read_ledger()
+        self.assertEqual(len(records), 2)
+        self.assertEqual([round(r["usd"], 4) for r in records], [0.0411, 0.0411])
+        self.assertTrue(all(r["search"] and r["images"] == 1 and not r["uncertain"] for r in records))
+        self.assertIn("--grid", out)  # several variants: the contact sheet command
+
+    def test_uncertain_failures_count_rejected_requests_do_not(self):
+        self.run_count(fake_client(StatusError(400)))
+        self.assertEqual(nb_shared.read_ledger(), [])
+        self.run_count(fake_client(StatusError(503)))
+        self.run_count(fake_client(KeyboardInterrupt()))
+        records = nb_shared.read_ledger()
+        self.assertEqual([(r["uncertain"], r["usd"]) for r in records], [(True, 0.0336), (True, 0.0336)])
+
+    def test_batch_logs_the_estimate_then_the_real_cost(self):
+        client = SimpleNamespace(batches=FakeBatches("JOB_STATE_PENDING"))
+        BatchTests.submit(self, client, "--wait", "0", "-n", "2")
+        totals = nb_shared.spending(nb_shared.read_ledger())
+        self.assertAlmostEqual(totals["today"], 0.0336)
+        self.assertEqual(totals["pending"], 1)
+        done = batch_job("JOB_STATE_SUCCEEDED", [batch_item(), batch_item()])
+        BatchTests.collect(self, SimpleNamespace(batches=FakeBatches(done)))
+        totals = nb_shared.spending(nb_shared.read_ledger())
+        self.assertAlmostEqual(totals["today"], 2 * (1120 * 30 + 400 * 7.5 + 12 * 1.5) / 1e6 / 2, places=4)
+        self.assertEqual(totals["pending"], 0)
+        BatchTests.collect(self, SimpleNamespace(batches=FakeBatches(done)))  # already collected: no new record
+        self.assertEqual(len(nb_shared.read_ledger()), 2)
+
+    def test_failed_batch_job_costs_nothing(self):
+        client = SimpleNamespace(batches=FakeBatches("JOB_STATE_PENDING"))
+        BatchTests.submit(self, client, "--wait", "0")
+        BatchTests.collect(self, SimpleNamespace(batches=FakeBatches("JOB_STATE_FAILED")))
+        self.assertEqual(nb_shared.spending(nb_shared.read_ledger())["today"], 0)
+
+    def test_summary_after_a_run_and_with_estimate(self):
+        nb_shared.append_ledger(nb_shared.ledger_record("2.1", "1K", 0.12, search=True))
+        result, out, _ = run_main("x", "--estimate")
+        self.assertEqual(result, 0)
+        self.assertRegex(out, r"Spent with nano-banana: today 0\.1200 USD, this month 0\.1200 USD, "
+                              r"1 search-grounded calls this month")
+
+    def test_no_summary_without_spending(self):
+        _, out, _ = run_main("x", "--estimate")
+        self.assertNotIn("Spent with nano-banana", out)
+
+
+class DailyLimitTests(unittest.TestCase):
+    def setUp(self):
+        reset_ledger()
+
+    def tearDown(self):
+        reset_ledger()
+
+    def test_guard(self):
+        self.assertIsNone(generate.daily_guard(0.04, 1.0, None))
+        self.assertIsNone(generate.daily_guard(0.04, 0.96, 1.0))
+        message = generate.daily_guard(0.0336, 0.98, 1.0)
+        self.assertIn("0.9800 USD spent today", message)
+        self.assertIn("--daily-limit 1.02", message)
+
+    def test_run_stops_before_the_api_when_today_is_spent(self):
+        nb_shared.append_ledger(nb_shared.ledger_record("2.1", "1K", 0.99))
+        with patch.object(generate, "api_key", side_effect=AssertionError("must not get this far")):
+            result, _, _ = run_main("x", "--daily-limit", "1")
+        self.assertIn("above the daily limit of 1.00 USD", result)
+        result, out, _ = run_main("x", "--daily-limit", "1", "--estimate")
+        self.assertEqual(result, 0)
+        self.assertIn("a real run needs --daily-limit 1.03", out)
+
+    def test_yesterday_does_not_count(self):
+        yesterday = generate.datetime.now().astimezone() - timedelta(days=1)
+        nb_shared.append_ledger(nb_shared.ledger_record("2.1", "1K", 5.0, now=yesterday))
+        self.assertIsNone(generate.daily_guard(0.0336, nb_shared.spending(nb_shared.read_ledger())["today"], 1.0))
+
+    def test_settings_sources(self):
+        args = generate.apply_settings(generate.build_parser().parse_args(["x"]),
+                                       env={"NANO_BANANA_DAILY_LIMIT": "2.5"}, config_file=NO_CONFIG)
+        self.assertEqual(args.daily_limit, 2.5)
+        args = generate.apply_settings(generate.build_parser().parse_args(["x"]), env={}, config_file=NO_CONFIG)
+        self.assertIsNone(args.daily_limit)
+        self.assertTrue(generate.check(parse("x", "--daily-limit", "-1"), generate.MODELS["2.1"]))
+
+
+class BrandKitTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        (self.dir / ".git").mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def kit(self, **fields):
+        path = self.dir / nb_shared.BRAND_FILE
+        path.write_text(json.dumps(fields), encoding="utf-8")
+        return nb_shared.load_brand_kit(path)
+
+    def settle(self, *argv, brand=None):
+        args = generate.build_parser().parse_args(list(argv))
+        return generate.apply_settings(args, env={}, config_file=NO_CONFIG, brand=brand)
+
+    def test_brand_defaults_and_command_line_wins(self):
+        brand = self.kit(model="pro", size="2k", aspect="16:9", style="flat")
+        args = self.settle("x", brand=brand)
+        self.assertEqual((args.model, args.size, args.aspect), ("pro", "2K", "16:9"))
+        self.assertEqual(args.brand_path, str(brand["path"]))
+        args = self.settle("x", "-m", "2.1", "-s", "1K", "-a", "1:1", brand=brand)
+        self.assertEqual((args.model, args.size, args.aspect), ("2.1", "1K", "1:1"))
+
+    def test_brand_aspect_is_not_forced_on_edits(self):
+        brand = self.kit(aspect="16:9")
+        self.assertIsNone(self.settle("x", "-i", __file__, brand=brand).aspect)
+        self.assertIsNone(self.settle("x", "--follow-up", "v1_a", brand=brand).aspect)
+
+    def test_find_brand_and_broken_kit(self):
+        self.assertIsNone(generate.find_brand(self.dir))
+        (self.dir / nb_shared.BRAND_FILE).write_text(json.dumps({"max_cost": 9}), encoding="utf-8")
+        with self.assertRaises(SystemExit) as caught:
+            generate.find_brand(self.dir)
+        self.assertIn("--no-brand", str(caught.exception.code))
+
+    def test_main_reports_the_kit_and_no_brand_ignores_it(self):
+        brand = self.kit(model="lite", style="flat", references=["missing.jpg"])
+        with patch.object(generate, "find_brand", return_value=brand):
+            _, out, err = run_main("x", "--estimate")
+            self.assertIn("Brand kit:", out)
+            self.assertIn("Model: Nano Banana 2 Lite", out)
+            self.assertIn("brand reference not found", err)
+            _, out, _ = run_main("x", "--estimate", "--no-brand")
+            self.assertNotIn("Brand kit:", out)
+            self.assertIn("Model: Nano Banana 2.1", out)
+
+    def test_unknown_model_in_the_kit(self):
+        brand = self.kit(model="ultra")
+        with patch.object(generate, "find_brand", return_value=brand):
+            result, _, _ = run_main("x", "--estimate")
+        self.assertIn("Unknown model 'ultra'", result)
+
+
+class BatchSearchTests(unittest.TestCase):
+    def test_suggestions_from_grounding_metadata(self):
+        candidate = SimpleNamespace(content=None, grounding_metadata=SimpleNamespace(
+            search_entry_point=SimpleNamespace(rendered_content="<div>chips</div>")))
+        response = SimpleNamespace(candidates=[candidate, candidate])
+        self.assertEqual(generate.suggestions_from_generate_content(response), ["<div>chips</div>"])
+        self.assertEqual(generate.suggestions_from_generate_content(SimpleNamespace(candidates=None)), [])
+
+    def test_collected_batch_image_keeps_the_suggestions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            generate.record_batch(out_dir, "batches/job1", parse("Weather map", "--batch", "--search"), 0.0168)
+            item = batch_item()
+            item.response.candidates[0].grounding_metadata = SimpleNamespace(
+                search_entry_point=SimpleNamespace(rendered_content="<div>chips</div>"))
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                generate.collect_batch(SimpleNamespace(batches=FakeBatches(batch_job("JOB_STATE_SUCCEEDED", [item]))),
+                                       out_dir, "last", None, "USD")
+            meta = nb_shared.read_sidecar(next(out_dir.glob("*.png")))
+            self.assertEqual(meta["suggestions"], ["<div>chips</div>"])
+            self.assertTrue(meta["search"])
+            self.assertIn("Search suggestions were saved", out.getvalue())
 
 
 if __name__ == "__main__":

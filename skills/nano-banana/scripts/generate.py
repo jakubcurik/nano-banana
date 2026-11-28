@@ -15,6 +15,10 @@ folder (batch-jobs.json) and collected with --batch-result, in the same run or l
 
 The API key is read from GEMINI_API_KEY (or GOOGLE_API_KEY), otherwise from
 ~/.config/nano-banana/api-key.
+
+Every billed call is written to a per-user spending ledger (see nb_shared.py), which feeds the
+"today / this month" summary and the optional --daily-limit. A project's .nano-banana.json (brand
+kit) supplies the default model, size and aspect ratio.
 """
 import argparse
 import base64
@@ -30,8 +34,14 @@ from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import nb_shared  # noqa: E402  (next to this script; standard library only)
+
 CATALOG = json.loads((HERE / "models.json").read_text(encoding="utf-8"))
 MODELS = CATALOG["models"]
+DEFAULT_MODEL = "2.1"
+DEFAULT_SIZE = "1K"
 
 ASPECT_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9",
                  "1:4", "4:1", "1:8", "8:1"]
@@ -51,30 +61,71 @@ BATCH_FILE = "batch-jobs.json"
 DEFAULT_WAIT_MINUTES = 8  # stays under the 10-minute limit many agents put on one shell call
 POLL_SECONDS = 20
 FINAL_STATES = {"JOB_STATE_SUCCEEDED", "JOB_STATE_FAILED", "JOB_STATE_CANCELLED", "JOB_STATE_EXPIRED"}
-IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".txt"}
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".avif", ".txt"}
+# Explicit, because mimetypes does not know .avif on Python 3.11 and Windows registries vary.
+INPUT_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+              ".avif": "image/avif", ".heic": "image/heic", ".heif": "image/heif", ".gif": "image/gif"}
 CONFIG_FILE = Path.home() / ".config" / "nano-banana" / "config.json"
+CNB_CACHE_FILE = "cnb-rates.txt"
+CNB_TTL_SECONDS = 12 * 3600  # by the file's age: the table's own date stays old over weekends and holidays
 
 
 # ---------- money ----------
 
-def fx_rate(code):
+def cnb_rates(text):
+    """{currency: CZK per unit} from the CNB daily table, plus the table's date; ({}, None) if unreadable."""
+    lines = text.splitlines()
+    czk = {"CZK": 1.0}
+    for line in lines[2:]:
+        parts = line.split("|")
+        if len(parts) == 5:
+            try:
+                czk[parts[3]] = float(parts[4].replace(",", ".")) / int(parts[2])
+            except ValueError:
+                continue
+    if "USD" not in czk or not lines:
+        return {}, None
+    return czk, lines[0].split(" #")[0]
+
+
+def cnb_table(fetch=None, now=None):
+    """The CNB table as (text, note). A cached copy younger than CNB_TTL_SECONDS is used without a download;
+    when the download fails an older copy is used with a note. (None, None) when there is nothing at all."""
+    path = nb_shared.cache_dir() / CNB_CACHE_FILE
+    now = time.time() if now is None else now
+    if path.is_file() and now - path.stat().st_mtime < CNB_TTL_SECONDS:
+        return path.read_text(encoding="utf-8"), None
+    try:
+        text = (fetch or _download_cnb)()
+        if cnb_rates(text)[0]:
+            try:
+                nb_shared.atomic_write_text(path, text)
+            except OSError:
+                pass  # no cache this time; the rate is still good
+            return text, None
+    except Exception:
+        pass
+    if path.is_file():
+        return path.read_text(encoding="utf-8"), "cached copy, the CNB was unreachable"
+    return None, None
+
+
+def _download_cnb():
+    with urllib.request.urlopen(CNB_URL, timeout=5) as r:
+        return r.read().decode("utf-8")
+
+
+def fx_rate(code, fetch=None):
     """Units of `code` per 1 USD, from the Czech National Bank daily table. None if unavailable."""
     code = code.upper()
     if code == "USD":
         return 1.0, "USD"
-    try:
-        with urllib.request.urlopen(CNB_URL, timeout=5) as r:
-            lines = r.read().decode("utf-8").splitlines()
-        czk = {"CZK": 1.0}
-        for line in lines[2:]:
-            parts = line.split("|")
-            if len(parts) == 5:
-                czk[parts[3]] = float(parts[4].replace(",", ".")) / int(parts[2])
-        if "USD" in czk and code in czk:
-            return czk["USD"] / czk[code], f"CNB rate of {lines[0].split(' #')[0]}"
-    except Exception:
-        pass
-    return None
+    text, note = cnb_table(fetch)
+    czk, date = cnb_rates(text or "")
+    if code not in czk:
+        return None
+    label = f"CNB rate of {date}" + (f", {note}" if note else "")
+    return czk["USD"] / czk[code], label
 
 
 def money(usd, fx, code):
@@ -98,10 +149,17 @@ def api_key():
     return key
 
 
-def apply_settings(a, env=None, config_file=None):
-    """Fill in --currency and --max-cost: command line first, then the environment variables
-    NANO_BANANA_CURRENCY / NANO_BANANA_MAX_COST, then ~/.config/nano-banana/config.json
-    ({"currency": "EUR", "max_cost": 1.0}), then the built-in defaults."""
+def apply_settings(a, env=None, config_file=None, brand=None):
+    """Fill in the settings the command line left open.
+
+    --currency, --max-cost and --daily-limit: command line first, then the environment variables
+    NANO_BANANA_CURRENCY / NANO_BANANA_MAX_COST / NANO_BANANA_DAILY_LIMIT, then
+    ~/.config/nano-banana/config.json ({"currency": "EUR", "max_cost": 1.0, "daily_limit": 3}), then the
+    built-in defaults (USD, 0.50, no daily limit).
+
+    --model, --size and --aspect: command line first, then the project's brand kit, then the defaults.
+    The brand kit's aspect ratio is used only for new images; an edit keeps its input's shape.
+    """
     env = os.environ if env is None else env
     config_file = CONFIG_FILE if config_file is None else Path(config_file)
     config = {}
@@ -124,6 +182,20 @@ def apply_settings(a, env=None, config_file=None):
     except (TypeError, ValueError):
         sys.exit(f"The cost limit must be a number in USD, got {max_cost!r} "
                  "(from NANO_BANANA_MAX_COST or the config file).")
+    daily = first(a.daily_limit, env.get("NANO_BANANA_DAILY_LIMIT"), config.get("daily_limit"))
+    try:
+        a.daily_limit = None if daily is None else float(daily)
+    except (TypeError, ValueError):
+        sys.exit(f"The daily limit must be a number in USD, got {daily!r} "
+                 "(from NANO_BANANA_DAILY_LIMIT or the config file).")
+
+    brand = brand or {}
+    a.brand_path = str(brand["path"]) if brand.get("path") else None
+    a.model = first(a.model, brand.get("model"), DEFAULT_MODEL)
+    a.size = str(first(a.size, brand.get("size"), DEFAULT_SIZE))
+    a.size = "512" if a.size.lower() in ("512", "0.5k") else a.size.upper()
+    is_edit = bool(a.image or a.follow_up)
+    a.aspect = first(a.aspect, None if is_edit else brand.get("aspect"))
     return a
 
 
@@ -160,6 +232,10 @@ def check(a, model):
         errors.append("--count must be at least 1.")
     if a.max_cost < 0:
         errors.append("--max-cost cannot be negative.")
+    if a.daily_limit is not None and a.daily_limit < 0:
+        errors.append("--daily-limit cannot be negative.")
+    if a.aspect and a.aspect not in ASPECT_RATIOS:
+        errors.append(f"Aspect ratio {a.aspect} (from the brand kit) is not one of {', '.join(ASPECT_RATIOS)}.")
     if a.wait < 0:
         errors.append("--wait cannot be negative.")
     if a.batch:
@@ -194,6 +270,42 @@ def cost_guard(usd, limit):
             f"Only if they agree, rerun with --max-cost {needed_limit(usd):.2f}.")
 
 
+def daily_guard(usd, spent_today, limit):
+    """None when today's spending plus this estimate stays within --daily-limit, otherwise the message."""
+    if limit is None or spent_today + usd <= limit + 1e-9:
+        return None
+    return (f"Stopped before calling the API: {spent_today:.4f} USD spent today plus this estimate of "
+            f"{usd:.4f} USD is above the daily limit of {limit:.2f} USD (--daily-limit). Tell the user and ask "
+            f"for their go-ahead. Only if they agree, rerun with --daily-limit {needed_limit(spent_today + usd):.2f}.")
+
+
+def spending_line(fx, currency, now=None):
+    """One line with today's and this month's spending from the ledger, or None when it is empty."""
+    try:
+        totals = nb_shared.spending(nb_shared.read_ledger(), now)
+    except OSError:
+        return None
+    if not totals["month"] and not totals["today"] and not totals["pending"]:
+        return None
+    line = (f"Spent with nano-banana: today {money(totals['today'], fx, currency)}, "
+            f"this month {money(totals['month'], fx, currency)}")
+    if totals["search_month"]:
+        line += f", {totals['search_month']} search-grounded calls this month (5,000 free per month)"
+    if totals["uncertain_today"]:
+        line += f"; {totals['uncertain_today']:.4f} USD of today's total is estimated for failed calls that may have been billed"
+    if totals["pending"]:
+        line += f"; {totals['pending']} batch job(s) counted at their estimate until collected"
+    return line + f" (ledger: {nb_shared.ledger_path()})"
+
+
+def log_spending(model_key, a, usd, **fields):
+    """Append to the spending ledger; a ledger problem must not break a run that has already been paid."""
+    try:
+        nb_shared.append_ledger(nb_shared.ledger_record(model_key, a.size, usd, search=bool(a.search), **fields))
+    except OSError as exc:
+        print(f"Note: could not write the spending ledger: {exc}", file=sys.stderr)
+
+
 # ---------- files ----------
 
 def slugify(text):
@@ -214,51 +326,27 @@ def save_image(data, mime, label, out_dir, index):
 
 
 def prepare_out_dir(out_dir, is_default):
-    """Create the output folder. The default folder gets a .gitignore with `*`, so it ignores itself;
-    a folder chosen with -o may be a real project folder and is left alone."""
-    created = not out_dir.exists()
+    """Create the output folder. The default folder gets a .gitignore with `*`, so it ignores itself, also
+    when the folder existed already (an agent may have saved a prompt file there first). A folder chosen
+    with -o may be a real project folder and is left alone."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    if created and is_default:
+    if is_default and not (out_dir / ".gitignore").exists():
         (out_dir / ".gitignore").write_text("*\n", encoding="utf-8")
 
 
 def save_sidecar(path, a, interaction_id=None, previous_id=None, suggestions=None, seconds=None, cost=None,
                  batch_job=None):
     """Save the prompt and options next to the image so variants can be compared and repeated."""
-    options = [f"model {a.model}", a.size, f"aspect {a.aspect or 'auto'}"]
-    if a.thinking:
-        options.append(f"thinking {a.thinking}")
-    if a.search:
-        options.append("with search")
-    if a.image:
-        options.append("inputs " + ", ".join(Path(p).name for p in a.image))
-    if previous_id:
-        options.append(f"follows {previous_id}")
-    if interaction_id:
-        options.append(f"id {interaction_id}")
-    if batch_job:
-        options.append(f"batch job {batch_job}")
-    if seconds is not None:
-        options.append(f"took {seconds:.1f} s")
-    if cost is not None:
-        options.append(f"cost {cost:.4f} USD")
-    text = "# " + " | ".join(options) + "\n\n" + a.prompt + "\n"
-    if suggestions:
-        text += "\n# Google Search suggestions (HTML; Google requires showing them when you publish grounded output)\n"
-        text += "\n".join(suggestions) + "\n"
-    path.with_suffix(".txt").write_text(text, encoding="utf-8")
+    meta = {"model": a.model, "size": a.size, "aspect": a.aspect, "thinking": a.thinking, "search": a.search,
+            "inputs": list(a.image), "follows": previous_id, "id": interaction_id, "batch_job": batch_job,
+            "brand": getattr(a, "brand_path", None), "seconds": seconds, "cost": cost}
+    path.with_suffix(".txt").write_text(nb_shared.format_sidecar(meta, a.prompt, suggestions), encoding="utf-8")
 
 
 def sidecar_interaction_id(image_path):
     """The interaction ID recorded in the .txt file next to an image, or None."""
-    sidecar = Path(image_path).with_suffix(".txt")
-    if not sidecar.is_file():
-        return None
-    header = sidecar.read_text(encoding="utf-8").partition("\n")[0].lstrip("# ")
-    for part in header.split(" | "):
-        if part.startswith("id "):
-            return part[3:].strip() or None
-    return None
+    meta = nb_shared.read_sidecar(image_path)
+    return meta["id"] if meta else None
 
 
 def resolve_interaction(value, out_dir):
@@ -280,10 +368,14 @@ def resolve_interaction(value, out_dir):
     return value
 
 
+def input_mime(path):
+    """The MIME type of an input image by its extension."""
+    return INPUT_MIME.get(Path(path).suffix.lower()) or mimetypes.guess_type(str(path))[0] or "image/png"
+
+
 def load_images(paths):
     """Input images as (base64, mime)."""
-    return [(base64.b64encode(Path(p).read_bytes()).decode(), mimetypes.guess_type(p)[0] or "image/png")
-            for p in paths]
+    return [(base64.b64encode(Path(p).read_bytes()).decode(), input_mime(p)) for p in paths]
 
 
 def find_key(obj, key):
@@ -445,6 +537,17 @@ def images_from_generate_content(response):
     return images
 
 
+def suggestions_from_generate_content(response):
+    """Search suggestions (HTML) from the grounding metadata of a generateContent response."""
+    found = []
+    for candidate in getattr(response, "candidates", None) or []:
+        entry = getattr(getattr(candidate, "grounding_metadata", None), "search_entry_point", None)
+        html = getattr(entry, "rendered_content", None)
+        if isinstance(html, str) and html:
+            found.append(html)
+    return list(dict.fromkeys(found))
+
+
 def job_state(job):
     state = getattr(job, "state", None)
     return getattr(state, "name", None) or (str(state) if state else "JOB_STATE_UNSPECIFIED")
@@ -463,8 +566,7 @@ def load_batch_records(out_dir):
 
 
 def save_batch_records(out_dir, records):
-    path = Path(out_dir) / BATCH_FILE
-    path.write_text(json.dumps(records, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    nb_shared.atomic_write_json(Path(out_dir) / BATCH_FILE, records)
 
 
 def record_batch(out_dir, job_name, a, estimate):
@@ -473,7 +575,8 @@ def record_batch(out_dir, job_name, a, estimate):
     records.append({
         "job": job_name, "submitted": datetime.now().isoformat(timespec="seconds"),
         "model": a.model, "size": a.size, "aspect": a.aspect, "thinking": a.thinking, "search": a.search,
-        "count": a.count, "inputs": [Path(p).name for p in a.image], "name": a.name, "prompt": a.prompt,
+        "count": a.count, "inputs": list(a.image), "name": a.name, "prompt": a.prompt,
+        "brand": getattr(a, "brand_path", None),
         "estimate_usd": round(estimate, 4), "state": "submitted", "collected": None, "saved": [],
     })
     save_batch_records(out_dir, records)
@@ -515,6 +618,8 @@ def run_batch(client, a, model, images, out_dir, estimate, fx):
         print(f"Retry: {classify_error(exc)[1]}", file=sys.stderr)
         return 1
     record_batch(out_dir, job.name, a, estimate)
+    # Counted at its estimate until it is collected, so a pending job still counts toward --daily-limit.
+    log_spending(a.model, a, estimate, images=a.count, calls=a.count, batch=True, job=job.name, pending=True)
     print(f"Batch job submitted: {job.name} (recorded in {Path(out_dir) / BATCH_FILE})")
     later = f"Collect the images later with:\n  {collect_command(job.name, out_dir)}"
     if a.wait <= 0:
@@ -586,18 +691,20 @@ def collect_batch(client, out_dir, ref, fx, currency):
         print(f"Batch job {name} is not finished yet ({state}{submitted}). Nothing to collect yet; try again "
               "later, a batch job can take up to 24 hours.")
         return 0
-    if state != "JOB_STATE_SUCCEEDED":
-        save_batch_records(out_dir, records)
-        print(f"Batch job {name} ended with {state}: {getattr(job, 'error', None)}. There is nothing to collect.",
-              file=sys.stderr)
-        return 1
-
     model = MODELS.get(record.get("model"))
     a = argparse.Namespace(
         model=record.get("model") or "unknown", size=record.get("size") or "size unknown",
         aspect=record.get("aspect"), thinking=record.get("thinking"), search=record.get("search"),
-        image=record.get("inputs") or [], name=record.get("name"),
+        image=record.get("inputs") or [], name=record.get("name"), brand_path=record.get("brand"),
         prompt=record.get("prompt") or "(prompt not recorded: the job was submitted into another folder)")
+    if state != "JOB_STATE_SUCCEEDED":
+        save_batch_records(out_dir, records)
+        if record.get("submitted"):  # replaces the estimate logged at submission: nothing was generated
+            log_spending(a.model, a, 0.0, images=0, calls=0, batch=True, job=name)
+        print(f"Batch job {name} ended with {state}: {getattr(job, 'error', None)}. There is nothing to collect.",
+              file=sys.stderr)
+        return 1
+
     minutes = batch_minutes(job)
     print(f"Batch job {name} has finished" + (f"; Google took {minutes:.1f} min from submission to the end."
                                                 if minutes is not None else "."))
@@ -611,16 +718,20 @@ def collect_batch(client, out_dir, ref, fx, currency):
             continue
         response = getattr(item, "response", None)
         results = images_from_generate_content(response) if response is not None else []
+        suggestions = suggestions_from_generate_content(response) if response is not None else []
         counts, costs = response_cost(response, model, batch=True) if model and response is not None else (None, None)
         call_usd = sum(costs.values()) if costs else None
         total_usd += call_usd or 0.0
         for data, mime in results:
             path = save_image(data, mime, a.name or a.prompt, out_dir, len(saved))
-            save_sidecar(path, a, batch_job=name, cost=call_usd)
+            save_sidecar(path, a, batch_job=name, cost=call_usd, suggestions=suggestions)
             saved.append(path)
             print(f"Saved: {path}")
         if counts:
             print(cost_line(counts, costs, fx, currency))
+        if suggestions:
+            print("Search suggestions were saved next to the image (Google requires showing them "
+                  "if you publish grounded output).")
         if not results:
             problems.append(f"{label}: the response holds no image.")
     if len(responses) > 1:
@@ -628,6 +739,7 @@ def collect_batch(client, out_dir, ref, fx, currency):
     record["collected"] = datetime.now().isoformat(timespec="seconds")
     record["saved"] = [str(p.resolve()) for p in saved]
     save_batch_records(out_dir, records)
+    log_spending(a.model, a, total_usd, images=len(saved), calls=len(responses), batch=True, job=name)
     return summarize(saved, problems, record.get("count") or len(responses), 0)
 
 
@@ -637,10 +749,13 @@ def build_parser():
     ap = argparse.ArgumentParser(description="Generate and edit images with Nano Banana (Gemini API).")
     ap.add_argument("prompt", nargs="?", help="image description or requested edit (English works best)")
     ap.add_argument("--prompt-file", help="read the prompt from a file (avoids shell quoting problems)")
-    ap.add_argument("-m", "--model", choices=MODELS, default="2.1", help="2.1 (default), 2, pro, lite")
-    ap.add_argument("-s", "--size", default="1K", help="512, 1K, 2K, 4K (depends on the model), default 1K")
+    ap.add_argument("-m", "--model", choices=MODELS, help="2.1 (default), 2, pro, lite")
+    ap.add_argument("-s", "--size", help="512, 1K, 2K, 4K (depends on the model), default 1K")
     ap.add_argument("-a", "--aspect", choices=ASPECT_RATIOS,
-                    help="aspect ratio; without it edits keep the input shape and the model picks one for new images (16:9 in tests)")
+                    help="aspect ratio; without it edits keep the input shape and the model picks one for new "
+                         "images (16:9 in tests)")
+    ap.add_argument("--no-brand", action="store_true",
+                    help=f"ignore the project's {nb_shared.BRAND_FILE} (brand kit) for this run")
     ap.add_argument("-i", "--image", action="append", default=[], help="input image (repeatable, max 14)")
     ap.add_argument("-t", "--thinking", choices=["minimal", "medium", "high"],
                     help="thinking level (2.1: minimal/medium/high, 2 and lite: minimal/high)")
@@ -673,6 +788,9 @@ def build_parser():
     ap.add_argument("--max-cost", type=float, metavar="USD",
                     help="stop before calling the API when the estimate is above this (default "
                          f"{DEFAULT_MAX_COST:.2f}, or NANO_BANANA_MAX_COST, or max_cost in the config file)")
+    ap.add_argument("--daily-limit", type=float, metavar="USD",
+                    help="stop before calling the API when today's spending plus the estimate is above this "
+                         "(default off, or NANO_BANANA_DAILY_LIMIT, or daily_limit in the config file)")
     ap.add_argument("--currency",
                     help="also show prices in this currency (ISO code, rate from the Czech National Bank; "
                          "default USD, or NANO_BANANA_CURRENCY, or currency in the config file)")
@@ -684,7 +802,9 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             # Line buffering keeps stdout and stderr in order when an agent captures both through a pipe.
             stream.reconfigure(encoding="utf-8", line_buffering=True)
-    a = apply_settings(build_parser().parse_args(argv))
+    a = build_parser().parse_args(argv)
+    brand = None if a.no_brand else find_brand()
+    a = apply_settings(a, brand=brand)
     if a.delete and a.batch_result:
         sys.exit("Use --delete and --batch-result in separate runs.")
     if a.delete:
@@ -694,10 +814,15 @@ def main(argv=None):
         fx = fx_rate(a.currency)
         client = make_client()
         prepare_out_dir(Path(a.out), a.out == DEFAULT_OUT)
-        sys.exit(collect_batch(client, Path(a.out), a.batch_result, fx, a.currency))
+        code = collect_batch(client, Path(a.out), a.batch_result, fx, a.currency)
+        finish_run(code, fx, a.currency)
     if a.prompt_file:
-        a.prompt = Path(a.prompt_file).read_text(encoding="utf-8").strip()
-    a.size = "512" if a.size.lower() in ("512", "0.5k") else a.size.upper()
+        try:
+            a.prompt = Path(a.prompt_file).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            sys.exit(f"Cannot read the prompt file {a.prompt_file}: {exc.strerror or exc}")
+    if a.model not in MODELS:
+        sys.exit(f"Unknown model {a.model!r} (from the brand kit). Options: {', '.join(MODELS)}.")
     model = MODELS[a.model]
     errors = check(a, model)
     if errors:
@@ -706,6 +831,8 @@ def main(argv=None):
     fx = fx_rate(a.currency)
     if fx is None:
         print(f"Note: no exchange rate for {a.currency.upper()}, showing USD only.", file=sys.stderr)
+    if brand:
+        print_brand(brand)
     usd = estimate_usd(a, model)
     print(f"Model: {model['name']} ({model['id']}), {a.size}, aspect {a.aspect or 'auto'}, "
           f"{a.count}x {'batch' if a.batch else 'standard'}"
@@ -715,13 +842,21 @@ def main(argv=None):
     if a.search:
         print(f"Search grounding is billed separately: {CATALOG['search_pricing']}")
     over_limit = cost_guard(usd, a.max_cost)
+    spent_today = nb_shared.spending(nb_shared.read_ledger())["today"] if a.daily_limit is not None else 0.0
+    over_daily = daily_guard(usd, spent_today, a.daily_limit)
     if a.estimate:
         if over_limit:
             print(f"Note: this is above the --max-cost limit of {a.max_cost:.2f} USD; a real run needs "
                   f"--max-cost {needed_limit(usd):.2f} after the user agrees.")
-        return
+        if over_daily:
+            print(f"Note: with {spent_today:.4f} USD spent today this is above the daily limit of "
+                  f"{a.daily_limit:.2f} USD; a real run needs --daily-limit {needed_limit(spent_today + usd):.2f} "
+                  "after the user agrees.")
+        finish_run(0, fx, a.currency)
     if over_limit:
         sys.exit(over_limit)
+    if over_daily:
+        sys.exit(over_daily)
 
     out_dir = Path(a.out)
     previous_id = resolve_interaction(a.follow_up, out_dir) if a.follow_up else None
@@ -730,8 +865,37 @@ def main(argv=None):
     images = load_images(a.image)
 
     if a.batch:
-        sys.exit(run_batch(client, a, model, images, out_dir, usd, fx))
-    sys.exit(run_interactions(client, a, model, images, previous_id, out_dir, fx, usd))
+        finish_run(run_batch(client, a, model, images, out_dir, usd, fx), fx, a.currency)
+    finish_run(run_interactions(client, a, model, images, previous_id, out_dir, fx, usd), fx, a.currency)
+
+
+def find_brand(start=None):
+    """The project's brand kit as a dict, or None. A broken kit stops the run with the reason."""
+    path = nb_shared.find_upwards(start or Path.cwd(), nb_shared.BRAND_FILE)
+    if not path:
+        return None
+    try:
+        return nb_shared.load_brand_kit(path)
+    except ValueError as exc:
+        sys.exit(f"{exc} Fix the brand kit, or pass --no-brand to ignore it.")
+
+
+def print_brand(brand):
+    """Tell the agent that a brand kit applies, and what the script itself takes from it."""
+    used = [f"{key} {brand[key]}" for key in ("model", "size", "aspect") if brand.get(key)]
+    print(f"Brand kit: {brand['path']}" + (f" (defaults: {', '.join(used)})" if used else "")
+          + ". Its style, palette, rules and references belong in the prompt and -i; --no-brand ignores it.")
+    missing = [ref for ref in brand.get("references", []) if not Path(ref).is_file()]
+    for ref in missing:
+        print(f"Note: brand reference not found: {ref}", file=sys.stderr)
+
+
+def finish_run(code, fx, currency):
+    """Print the spending summary and exit."""
+    line = spending_line(fx, currency)
+    if line:
+        print(line)
+    sys.exit(code)
 
 
 def make_client():
@@ -819,6 +983,7 @@ def run_interactions(client, a, model, images, previous_id, out_dir, fx, estimat
     total_usd = 0.0
     attempted = 0
     interrupted = False
+    per_image = estimate / max(a.count, 1)
     for i in range(a.count):
         label = f"Image {i + 1} of {a.count}" if a.count > 1 else "Image"
         attempted += 1
@@ -828,10 +993,13 @@ def run_interactions(client, a, model, images, previous_id, out_dir, fx, estimat
         except KeyboardInterrupt:
             problems.append(f"{label}: interrupted after {time.monotonic() - start:.1f} s while waiting for "
                             "the API. The request may still be generated and billed.")
+            log_spending(a.model, a, per_image, images=0, uncertain=True)
             interrupted = True
             break
         except Exception as exc:
-            _, verdict = classify_error(exc)
+            safe, verdict = classify_error(exc)
+            if not safe:  # may have been generated and billed: count it, so the daily limit errs on the safe side
+                log_spending(a.model, a, per_image, images=0, uncertain=True)
             print(f"{label} failed after {time.monotonic() - start:.1f} s: {describe(exc)}", file=sys.stderr)
             print(f"Retry: {verdict}", file=sys.stderr)
             problems.append(f"{label} failed. {verdict}")
@@ -862,12 +1030,18 @@ def run_interactions(client, a, model, images, previous_id, out_dir, fx, estimat
             print("Search suggestions were saved next to the image (Google requires showing them "
                   "if you publish grounded output).")
         if response.id and not a.no_store:
-            last_id_file.write_text(response.id, encoding="utf-8")
+            nb_shared.atomic_write_text(last_id_file, response.id)
             print(f"Interaction ID: {response.id} (continue with --follow-up)")
-        total_usd += print_usage(response, model, fx, a.currency) or 0.0
+        call_usd = print_usage(response, model, fx, a.currency)
+        total_usd += call_usd or 0.0
+        log_spending(a.model, a, per_image if call_usd is None else call_usd, images=len(results))
     if a.count > 1:
         print(f"Total for this run: {money(total_usd, fx, a.currency)} (estimate was {estimate:.4f} USD "
               "for the images alone)")
+    if len(saved) > 1:
+        finish = HERE / "finish.py"
+        paths = " ".join(f'"{p}"' for p in saved)
+        print(f"Compare the variants in one numbered contact sheet:\n  uv run --script \"{finish}\" --grid {paths}")
     return summarize(saved, problems, a.count, a.count - attempted, interrupted)
 
 
