@@ -4,6 +4,39 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [2.0.0] - 2026-11-28
+
+From single API calls to a small asset pipeline for projects: spending across runs, a project brand kit, finished assets with a record of how they were made, and icons, contact sheets and a gallery.
+
+### Added
+
+- Spending ledger: every billed call goes into a per-user `ledger.jsonl` outside all projects (`%LOCALAPPDATA%\nano-banana` on Windows, `~/.local/state/nano-banana` elsewhere, `NANO_BANANA_STATE_DIR` overrides). Each run, and `--estimate`, ends with today's and this month's spending and the number of search-grounded calls this month. Parallel runs append safely; a batch job counts at its estimate until it is collected and never twice; a failed call that may have been billed counts at its estimate, marked uncertain.
+- `--daily-limit` (also `NANO_BANANA_DAILY_LIMIT` and `daily_limit` in `config.json`) stops a run before the API call when today's spending plus the estimate would go above it.
+- Brand kit: an optional `.nano-banana.json` in the project with style, palette, rules, reference images and default model, size and aspect ratio. The script takes the defaults and records the kit in each sidecar; the agent writes the style into the prompt. A kit cannot set spending limits or the currency. `--no-brand` ignores it for one run.
+- `finish.py --lock` records a finished asset in the project's `nano-banana.lock.json`: prompt, model, options, finishing steps, source cost and checksum, with project-relative paths only.
+- `finish.py --grid`: a numbered contact sheet of 2 or more images (long side at most 1568 px). `generate.py` prints the command after an `-n` run.
+- `finish.py --preset icons` (favicon.ico 16/32/48, apple-touch-icon.png, icon-192.png, icon-512.png, plus the `<link>` tags and manifest entry) and `--preset og` (1200 x 630 WebP).
+- `finish.py --mark X,Y,W,H` draws a box on a copy, to point the model at the part to edit. The prompting guide has the template and the results of a test on 2.1.
+- `gallery.py`: a static HTML gallery of an output folder with search, model and size filters, follow-up lineage, pending batch jobs, and copy buttons for the prompt and a repeat command. Standard library only, no outside requests.
+- Exchange rates from the Czech National Bank are cached for 12 hours by file age; when the bank is unreachable an older copy is used with a note.
+- Batch jobs with `--search` save their search suggestions next to the image, like normal runs.
+- `references/project-workflow.md`: brand kit, lockfile, placeholders in code, icons, gallery and the ledger.
+
+### Changed
+
+- `finish.py` without any step stops with an error instead of saving a recompressed copy. Several inputs are accepted only with `--grid`.
+- Sidecars record input images as the paths given (not only their names) and the brand kit used. Sidecars from 1.x still read.
+- `SKILL.md`: the agent always passes the image to `--follow-up`, uses `--batch` only when the user asks, reads the prompting guide before the first prompt, asks about `--no-store` for private photos of people, and generates only through `generate.py` (the tip on Google's own CLI is gone). Examples use `.jpg`, which the default model returns.
+- Pillow 10.1 or newer for `finish.py`.
+
+### Fixed
+
+- A missing `--prompt-file` gives a clear message instead of a traceback.
+- The default output folder gets its `.gitignore` also when it existed before the first image (for example with a prompt file in it).
+- `.avif` inputs are sent with the right MIME type, and an `.avif` path works with `--follow-up` and `--delete`.
+- `batch-jobs.json`, `last-interaction.txt`, the lockfile and the rate cache are written atomically, so a run killed by a timeout cannot leave a damaged file.
+- Background removal on large images uses one flood fill instead of one per border pixel.
+
 ## [1.1.1] - 2026-11-28
 
 ### Fixed

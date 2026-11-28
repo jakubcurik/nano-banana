@@ -1,7 +1,7 @@
 {
   "name": "nano-banana",
-  "description": "Generate and edit images with Google's Nano Banana models (Gemini API): price estimate before every call, real cost after, a tested workflow and a prompting guide.",
-  "version": "1.1.1",
+  "description": "Generate and edit images with Google's Nano Banana models (Gemini API): price estimate before every call, real cost after, a spending ledger with a daily limit, web finishing (icons, Open Graph, transparency), a project brand kit and asset lockfile, a tested workflow and a prompting guide.",
+  "version": "2.0.0",
   "author": {
     "name": "jakubcurik"
   },
