@@ -3,6 +3,7 @@
 They need Pillow and are skipped cleanly without it. CI installs Pillow so they run there.
 """
 import importlib.util
+import json
 import io
 import tempfile
 import unittest
@@ -124,6 +125,167 @@ class CommandTests(unittest.TestCase):
         self.assertIn("skill", str(run(self.source, "-o", SCRIPT.parent / "x.png")[0]))
         self.assertFalse((SCRIPT.parent / "x.png").exists())
         self.assertIn("not found", str(run(self.dir / "missing.png")[0]))
+
+    def test_nothing_to_do_is_an_error_not_a_silent_copy(self):
+        code, _, _ = run(self.source)
+        self.assertIn("Nothing to do", str(code))
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["logo.jpg"])
+
+    def test_several_inputs_need_grid(self):
+        self.assertIn("--grid", str(run(self.source, self.source, "--size", "10x10")[0]))
+
+    def test_og_preset(self):
+        code, out, _ = run(self.source, "--preset", "og")
+        self.assertEqual(code, 0, out)
+        with Image.open(self.dir / "logo-1200x630.webp") as image:
+            self.assertEqual((image.format, image.size), ("WEBP", (1200, 630)))
+        self.assertIn("drop --size", str(run(self.source, "--preset", "og", "--size", "10x10")[0]))
+        code, _, _ = run(self.source, "--preset", "og", "-o", self.dir / "share.png")  # the name picks the format
+        self.assertEqual(code, 0)
+        with Image.open(self.dir / "share.png") as image:
+            self.assertEqual((image.format, image.size), ("PNG", (1200, 630)))
+
+    def test_icon_preset(self):
+        wide = self.dir / "wide.png"
+        Image.new("RGB", (900, 600), (10, 120, 200)).save(wide)
+        code, out, err = run(wide, "--preset", "icons", "-o", self.dir / "public")
+        self.assertEqual(code, 0, out)
+        self.assertIn("centered square", err)
+        public = self.dir / "public"
+        with Image.open(public / "favicon.ico") as ico:
+            self.assertEqual(sorted(ico.info["sizes"]), [(16, 16), (32, 32), (48, 48)])
+        for name, size in (("apple-touch-icon.png", 180), ("icon-192.png", 192), ("icon-512.png", 512)):
+            with Image.open(public / name) as image:
+                self.assertEqual(image.size, (size, size), name)
+        self.assertIn('<link rel="apple-touch-icon" href="/apple-touch-icon.png">', out)
+        self.assertIn('"sizes": "512x512"', out)
+
+    def test_transparent_icon_gets_a_filled_apple_touch_icon(self):
+        code, out, err = run(self.source, "--preset", "icons", "--transparent", "--background", "#000000")
+        self.assertEqual(code, 0, out)
+        self.assertIn("scaled up", err)  # 200 px master
+        with Image.open(self.dir / "logo-icons" / "icon-192.png") as image:
+            self.assertEqual(image.getpixel((1, 1))[3], 0)
+        with Image.open(self.dir / "logo-icons" / "apple-touch-icon.png") as image:
+            self.assertEqual(image.mode, "RGB")
+            self.assertEqual(image.getpixel((1, 1)), (0, 0, 0))
+
+    def test_grid(self):
+        paths = []
+        for i, color in enumerate(["red", "green", "blue", "yellow"]):
+            path = self.dir / f"v{i}.jpg"
+            Image.new("RGB", (1792, 1024), color).save(path)
+            paths.append(path)
+        code, out, _ = run(*paths, "--grid")
+        self.assertEqual(code, 0, out)
+        with Image.open(self.dir / "v0-grid.jpg") as sheet:
+            self.assertLessEqual(max(sheet.size), finish.GRID_MAX_SIDE)
+            self.assertGreater(sheet.width, sheet.height)  # 2x2 of wide tiles
+            self.assertEqual(sheet.getpixel((sheet.width // 4 + 40, sheet.height // 4 + 40))[0] > 200, True)
+        self.assertIn("4: ", out)
+        self.assertIn("at least 2", str(run(paths[0], "--grid")[0]))
+        self.assertIn("cannot be combined", str(run(*paths, "--grid", "--size", "10x10")[0]))
+
+    def test_grid_shapes(self):
+        self.assertEqual([finish.grid_shape(n) for n in (2, 3, 4, 5, 6, 9, 10)],
+                         [(2, 1), (3, 1), (2, 2), (3, 2), (3, 2), (3, 3), (4, 3)])
+
+    def test_mark_draws_outside_the_area(self):
+        photo = self.dir / "photo.jpg"
+        Image.new("RGB", (400, 300), (200, 200, 200)).save(photo, quality=95)
+        code, out, _ = run(photo, "--mark", "100,80,120,90")
+        self.assertEqual(code, 0, out)
+        with Image.open(self.dir / "photo-marked.jpg") as marked:
+            rgb = marked.convert("RGB")
+            red = rgb.getpixel((98, 120))
+            self.assertTrue(red[0] > 200 and red[1] < 80, red)  # the line, just outside
+            inside = rgb.getpixel((160, 125))
+            self.assertTrue(all(abs(c - 200) < 8 for c in inside), inside)  # the area itself untouched
+        self.assertIn("outside the image", str(run(photo, "--mark", "350,250,100,100")[0]))
+        self.assertIn("X,Y,W,H", str(run(photo, "--mark", "1,2,3")[0]))
+        self.assertIn("cannot be combined", str(run(photo, "--mark", "1,1,5,5", "--lock")[0]))
+
+    def test_large_background_removal_is_fast(self):
+        import time
+        big = icon().resize((2000, 2000), Image.Resampling.NEAREST)
+        start = time.monotonic()
+        result, _, removed = finish.remove_background(big)
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertAlmostEqual(removed, 0.75, places=2)
+        self.assertEqual(result.getpixel((1000, 1000))[3], 255)  # enclosed hole kept
+
+
+@unittest.skipUnless(HAS_PILLOW, "Pillow is not installed")
+class LockTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name) / "site"
+        (self.project / ".git").mkdir(parents=True)
+        self.cache = self.project / ".cache" / "nano-banana"
+        self.cache.mkdir(parents=True)
+        self.source = self.cache / "20261128-hero-1.jpg"
+        Image.new("RGB", (400, 300), (30, 90, 160)).save(self.source)
+        (self.project / "refs").mkdir()
+        (self.project / "refs" / "mascot.jpg").write_bytes(b"x")
+        meta = {"model": "2.1", "size": "2K", "aspect": "16:9", "inputs": [str(self.project / "refs" / "mascot.jpg")],
+                "id": "v1_hero", "brand": str(self.project / ".nano-banana.json"), "cost": 0.0512}
+        self.source.with_suffix(".txt").write_text(finish.nb_shared.format_sidecar(meta, "A hero image"),
+                                                   encoding="utf-8")
+        self.lock_path = self.project / finish.LOCK_FILE
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_records_prompt_options_and_finishing_steps(self):
+        out_file = self.project / "public" / "hero.webp"
+        code, out, _ = run(self.source, "--size", "200x100", "--format", "webp", "-o", out_file, "--lock")
+        self.assertEqual(code, 0, out)
+        lock = json.loads(self.lock_path.read_text(encoding="utf-8"))
+        entry = lock["assets"]["public/hero.webp"]
+        self.assertEqual((entry["prompt"], entry["model"], entry["size"], entry["aspect"], entry["interaction_id"]),
+                         ("A hero image", "2.1", "2K", "16:9", "v1_hero"))
+        self.assertEqual(entry["finish"], {"size": "200x100", "keep": "center", "format": "webp", "quality": 82})
+        self.assertEqual(entry["source_cost_usd"], 0.0512)
+        self.assertEqual(entry["inputs"], ["refs/mascot.jpg"])  # no absolute paths in a committed file
+        self.assertEqual(entry["brand"], ".nano-banana.json")
+        self.assertNotIn(self.tmp.name, self.lock_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(entry["sha256"]), 64)
+
+    def test_updates_an_entry_and_keeps_others(self):
+        run(self.source, "--format", "png", "-o", self.project / "a.png", "--lock")
+        run(self.source, "--format", "webp", "-o", self.project / "b.webp", "--lock")
+        run(self.source, "--size", "100x", "-o", self.project / "a.png", "--lock")
+        assets = json.loads(self.lock_path.read_text(encoding="utf-8"))["assets"]
+        self.assertEqual(sorted(assets), ["a.png", "b.webp"])
+        self.assertEqual(assets["a.png"]["finish"]["size"], "100x")
+
+    def test_lock_goes_next_to_the_brand_kit(self):
+        web = self.project / "web"
+        web.mkdir()
+        (web / ".nano-banana.json").write_text("{}", encoding="utf-8")
+        run(self.source, "--format", "png", "-o", web / "public" / "x.png", "--lock")
+        self.assertIn("public/x.png", json.loads((web / finish.LOCK_FILE).read_text(encoding="utf-8"))["assets"])
+
+    def test_without_a_sidecar_only_the_finishing_is_recorded(self):
+        plain = self.project / "plain.jpg"
+        Image.new("RGB", (50, 50)).save(plain)
+        code, _, err = run(plain, "--format", "webp", "-o", self.project / "plain.webp", "--lock")
+        self.assertEqual(code, 0)
+        self.assertIn("prompt and model are unknown", err)
+        entry = json.loads(self.lock_path.read_text(encoding="utf-8"))["assets"]["plain.webp"]
+        self.assertNotIn("prompt", entry)
+
+    def test_icons_are_recorded_one_by_one(self):
+        run(self.source, "--preset", "icons", "-o", self.project / "public", "--lock")
+        assets = json.loads(self.lock_path.read_text(encoding="utf-8"))["assets"]
+        self.assertEqual(sorted(assets), ["public/apple-touch-icon.png", "public/favicon.ico",
+                                          "public/icon-192.png", "public/icon-512.png"])
+
+    def test_damaged_lock_is_not_overwritten(self):
+        self.lock_path.write_text("{oops", encoding="utf-8")
+        code, _, _ = run(self.source, "--format", "png", "-o", self.project / "a.png", "--lock")
+        self.assertIn("damaged", str(code))
+        self.assertEqual(self.lock_path.read_text(encoding="utf-8"), "{oops")
 
 
 if __name__ == "__main__":
