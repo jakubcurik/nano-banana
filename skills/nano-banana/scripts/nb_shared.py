@@ -17,7 +17,9 @@ from pathlib import Path
 
 BRAND_FILE = ".nano-banana.json"
 LEDGER_FILE = "ledger.jsonl"
-SIZES = {"512", "1K", "2K", "4K"}
+SIZES = {"512", "1K", "2K", "4K", "8K"}
+CUSTOM_SIZE = re.compile(r"(\d{2,5})x(\d{2,5})")  # model 3 also takes exact pixel sizes such as 1920x1080
+TASKS = ("upscale", "svg", "layers")
 # Fields a brand kit may hold. Spending limits and the currency are personal and stay out of project files:
 # a cloned repository must not be able to raise somebody's limit.
 BRAND_FIELDS = {"style": str, "palette": (list, str), "rules": (list, str), "references": list,
@@ -83,6 +85,13 @@ def format_sidecar(meta, prompt, suggestions=None):
         options.append(f"thinking {meta['thinking']}")
     if meta.get("search"):
         options.append("with search")
+    if meta.get("task"):
+        options.append(str(meta["task"]))
+    if meta.get("background"):
+        options.append(f"background {meta['background']}")
+    for key, label in (("mask", "mask"), ("video", "video")):
+        if meta.get(key):
+            options.append(f"{label} {meta[key]}")
     if meta.get("inputs"):
         options.append("inputs " + ", ".join(str(p) for p in meta["inputs"]))
     for key, label in (("follows", "follows"), ("id", "id"), ("batch_job", "batch job"), ("brand", "brand")):
@@ -92,6 +101,8 @@ def format_sidecar(meta, prompt, suggestions=None):
         options.append(f"took {meta['seconds']:.1f} s")
     if meta.get("cost") is not None:
         options.append(f"cost {meta['cost']:.4f} USD")
+    if meta.get("part"):  # e.g. layer 2 of a decomposition: "image 2 of 5"; the cost above is its share
+        options.append(f"image {meta['part'][0]} of {meta['part'][1]}")
     text = "# " + " | ".join(options) + "\n\n" + prompt + "\n"
     if suggestions:
         text += (f"\n{SEARCH_MARKER} (HTML; Google requires showing them when you publish grounded output)\n"
@@ -103,13 +114,24 @@ def parse_sidecar(text):
     """The fields of a sidecar written by any version of the script (1.x headers included)."""
     header, _, body = text.partition("\n")
     meta = {"model": None, "size": None, "aspect": None, "thinking": None, "search": False, "inputs": [],
-            "follows": None, "id": None, "batch_job": None, "brand": None, "seconds": None, "cost": None}
+            "follows": None, "id": None, "batch_job": None, "brand": None, "seconds": None, "cost": None,
+            "task": None, "background": None, "mask": None, "video": None, "part": None}
     for part in header.lstrip("# ").split(" | "):
         part = part.strip()
         if part.startswith("model "):
             meta["model"] = part[6:]
-        elif part in SIZES or part == "size unknown":
+        elif part in SIZES or CUSTOM_SIZE.fullmatch(part) or part == "size unknown":
             meta["size"] = None if part == "size unknown" else part
+        elif part in TASKS:
+            meta["task"] = part
+        elif part.startswith("background "):
+            meta["background"] = part[11:]
+        elif part.startswith("mask "):
+            meta["mask"] = part[5:]
+        elif part.startswith("video "):
+            meta["video"] = part[6:]
+        elif re.fullmatch(r"image \d+ of \d+", part):
+            meta["part"] = tuple(int(n) for n in re.findall(r"\d+", part))
         elif part.startswith("aspect "):
             meta["aspect"] = None if part[7:] == "auto" else part[7:]
         elif part.startswith("thinking "):
@@ -136,12 +158,122 @@ def parse_sidecar(text):
     return meta
 
 
+def normalize_size(text):
+    """'0.5k' -> '512', '2k' -> '2K', '1920X1080' or '1920×1080' -> '1920x1080'."""
+    text = str(text).strip()
+    if text.lower() in ("512", "0.5k"):
+        return "512"
+    custom = re.fullmatch(r"(\d+)\s*[xX×]\s*(\d+)", text)
+    return f"{custom.group(1)}x{custom.group(2)}" if custom else text.upper()
+
+
 def read_sidecar(image_path):
     """Parsed sidecar of an image, or None when there is none."""
     sidecar = Path(image_path).with_suffix(".txt")
     if not sidecar.is_file():
         return None
     return parse_sidecar(sidecar.read_text(encoding="utf-8"))
+
+
+# ---------- image headers ----------
+
+def image_info(path):
+    """{"format", "width", "height", "alpha", "orientation"} read from the file header of a PNG, JPEG or WebP,
+    or None for anything else or a damaged file. Standard library only, so generate.py can check inputs
+    before a paid call without Pillow. Width and height are as stored; a JPEG with EXIF orientation 5-8 is
+    displayed with the two swapped (see displayed_size)."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None
+    try:
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            return _png_info(data)
+        if data[:2] == b"\xff\xd8":
+            return _jpeg_info(data)
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            return _webp_info(data)
+    except (IndexError, ValueError):
+        return None
+    return None
+
+
+def displayed_size(info):
+    """(width, height) after EXIF orientation, the size the API and an image viewer use."""
+    if info["orientation"] in (5, 6, 7, 8):
+        return info["height"], info["width"]
+    return info["width"], info["height"]
+
+
+def _png_info(data):
+    width, height = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    color_type = data[25]
+    alpha = color_type in (4, 6)
+    pos = 8
+    while not alpha and pos + 8 <= len(data):  # a palette or grey image can carry transparency in tRNS
+        length, kind = int.from_bytes(data[pos:pos + 4], "big"), data[pos + 4:pos + 8]
+        if kind == b"tRNS":
+            alpha = True
+        if kind in (b"IDAT", b"IEND"):
+            break
+        pos += 12 + length
+    return {"format": "png", "width": width, "height": height, "alpha": alpha, "orientation": 1}
+
+
+def _exif_orientation(exif):
+    """The orientation tag (1-8) from the TIFF structure inside an APP1 Exif segment, 1 when absent."""
+    order = "little" if exif[:2] == b"II" else "big"
+    ifd = int.from_bytes(exif[4:8], order)
+    for i in range(int.from_bytes(exif[ifd:ifd + 2], order)):
+        entry = exif[ifd + 2 + 12 * i: ifd + 14 + 12 * i]
+        if int.from_bytes(entry[0:2], order) == 0x0112:
+            value = int.from_bytes(entry[8:10], order)
+            return value if 1 <= value <= 8 else 1
+    return 1
+
+
+def _jpeg_info(data):
+    pos, orientation = 2, 1
+    while pos + 4 <= len(data):
+        if data[pos] != 0xFF:
+            raise ValueError("not a JPEG marker")
+        marker = data[pos + 1]
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:  # markers without a length
+            pos += 2
+            continue
+        length = int.from_bytes(data[pos + 2:pos + 4], "big")
+        segment = data[pos + 4:pos + 2 + length]
+        if marker == 0xE1 and segment[:6] == b"Exif\x00\x00":
+            orientation = _exif_orientation(segment[6:])
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            height, width = int.from_bytes(segment[1:3], "big"), int.from_bytes(segment[3:5], "big")
+            return {"format": "jpeg", "width": width, "height": height, "alpha": False, "orientation": orientation}
+        pos += 2 + length
+    raise ValueError("no frame header")
+
+
+def _webp_info(data):
+    kind = data[12:16]
+    if kind == b"VP8X":
+        alpha = bool(data[20] & 0x10)
+        width = int.from_bytes(data[24:27], "little") + 1
+        height = int.from_bytes(data[27:30], "little") + 1
+    elif kind == b"VP8L":
+        bits = int.from_bytes(data[21:25], "little")
+        width, height = (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+        alpha = bool(bits >> 28 & 1)
+    elif kind == b"VP8 ":
+        width = int.from_bytes(data[26:28], "little") & 0x3FFF
+        height = int.from_bytes(data[28:30], "little") & 0x3FFF
+        alpha = False
+    else:
+        raise ValueError("unknown WebP chunk")
+    return {"format": "webp", "width": width, "height": height, "alpha": alpha, "orientation": 1}
+
+
+def patches(width, height, side=32):
+    """How many side x side patches an image of this size takes (Google sizes its tiers in 32 px patches)."""
+    return -(-width // side) * -(-height // side)
 
 
 # ---------- project ----------
@@ -186,7 +318,7 @@ def load_brand_kit(path):
         if not isinstance(value, expected):
             raise ValueError(f"{path}: \"{key}\" has the wrong type.")
     if "size" in kit:
-        kit["size"] = "512" if kit["size"].lower() in ("512", "0.5k") else kit["size"].upper()
+        kit["size"] = normalize_size(kit["size"])
     kit["path"] = path.resolve()
     kit["references"] = [str((path.parent / ref).resolve()) for ref in kit.get("references", [])]
     return kit

@@ -75,6 +75,27 @@ class GalleryTests(unittest.TestCase):
             self.assertEqual(parts[parts.index(flag) + 1], value)
         self.assertIn("--search", parts)
 
+    def test_repeat_command_of_model_3_tasks(self):
+        self.image("up-1.jpg", "(upscale: no prompt)", model="3", size="8K", task="upscale", inputs=["a.png"])
+        self.image("edit-1.png", "Replace it", model="3", task=None, background="opaque", inputs=["p.jpg"],
+                   mask="p-mask.png")
+        _, _, items, _ = self.build()
+        commands = {item["name"]: shlex.split(item["command"]) for item in items}
+        upscale = commands["up-1.jpg"]
+        self.assertIn("--upscale", upscale)
+        self.assertNotIn("(upscale: no prompt)", upscale)
+        edit = commands["edit-1.png"]
+        for flag, value in (("--background", "opaque"), ("--mask", "p-mask.png"), ("-i", "p.jpg")):
+            self.assertEqual(edit[edit.index(flag) + 1], value)
+
+    def test_svg_and_layer_parts_are_listed(self):
+        svg = self.dir / "poster-1.svg"
+        svg.write_text("<svg xmlns='http://www.w3.org/2000/svg'/>", encoding="utf-8")
+        svg.with_suffix(".txt").write_text(nb_shared.format_sidecar(
+            {"model": "3", "size": "1K", "task": "svg", "cost": 0.05, "part": (1, 2)}, "Poster"), encoding="utf-8")
+        _, _, items, _ = self.build()
+        self.assertEqual([(i["name"], i["task"], tuple(i["part"])) for i in items], [("poster-1.svg", "svg", (1, 2))])
+
     def test_pending_batch_jobs_are_listed(self):
         jobs = [{"job": "batches/a", "submitted": "2026-11-28T10:00:00", "model": "2.1", "count": 2,
                  "prompt": "Banner", "collected": None},

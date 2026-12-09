@@ -43,7 +43,6 @@ def reset_ledger():
 def parse(*argv):
     args = generate.build_parser().parse_args(list(argv))
     generate.apply_settings(args, env={}, config_file=NO_CONFIG)
-    args.size = args.size.upper()
     return args
 
 
@@ -700,7 +699,7 @@ class FileTests(unittest.TestCase):
         args = parse("A red apple", "-a", "16:9", "--search")
         generate.save_sidecar(image, args, "v1_new", "v1_old", ["<div>s</div>"])
         text = image.with_suffix(".txt").read_text(encoding="utf-8")
-        self.assertTrue(text.startswith("# model 2.1 | 1K | aspect 16:9 | with search | follows v1_old | id v1_new"))
+        self.assertTrue(text.startswith("# model 3 | 1K | aspect 16:9 | with search | follows v1_old | id v1_new"))
         self.assertIn("\nA red apple\n", text)
         self.assertIn("<div>s</div>", text)
 
@@ -934,7 +933,7 @@ class BrandKitTests(unittest.TestCase):
             self.assertIn("brand reference not found", err)
             _, out, _ = run_main("x", "--estimate", "--no-brand")
             self.assertNotIn("Brand kit:", out)
-            self.assertIn("Model: Nano Banana 2.1", out)
+            self.assertIn("Model: Nano Banana 3 (gemini-nano-banana-3)", out)
 
     def test_unknown_model_in_the_kit(self):
         brand = self.kit(model="ultra")
@@ -966,6 +965,257 @@ class BatchSearchTests(unittest.TestCase):
             self.assertEqual(meta["suggestions"], ["<div>chips</div>"])
             self.assertTrue(meta["search"])
             self.assertIn("Search suggestions were saved", out.getvalue())
+
+
+# ---------- model 3 (Nano Banana 3) ----------
+
+def write_png(path, width, height, color_type=2):
+    """A file with a PNG signature and header of the given size (enough for the pre-flight checks)."""
+    def chunk(kind, data):
+        return len(data).to_bytes(4, "big") + kind + data + b"\0\0\0\0"
+    ihdr = width.to_bytes(4, "big") + height.to_bytes(4, "big") + bytes([8, color_type, 0, 0, 0])
+    Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IEND", b""))
+    return str(path)
+
+
+class Model3CheckTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.photo = write_png(self.dir / "photo.png", 1024, 1024)
+        self.big = write_png(self.dir / "big.png", 2048, 2048)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def problems(self, *argv):
+        args = parse(*argv)
+        generate.prepare_layers(args)
+        return generate.check(args, generate.MODELS[args.model])
+
+    def test_model_3_is_the_default_and_has_8k(self):
+        self.assertEqual(parse("x").model, "3")
+        self.assertEqual(self.problems("x", "-s", "8K"), [])
+        self.assertTrue(self.problems("x", "-m", "2.1", "-s", "8K"))
+        self.assertTrue(self.problems("x", "-s", "512"))  # 512 px is model 2 only
+
+    def test_png_and_transparency_only_where_supported(self):
+        self.assertEqual(self.problems("x", "--format", "png"), [])
+        self.assertEqual(self.problems("x", "--background", "transparent"), [])
+        self.assertTrue(any("JPEG has no alpha" in p for p in self.problems("x", "--background", "transparent",
+                                                                              "--format", "jpeg")))
+        self.assertTrue(any("--background needs a model" in p
+                            for p in self.problems("x", "-m", "2.1", "--background", "transparent")))
+
+    def test_exact_pixel_sizes(self):
+        self.assertEqual(self.problems("x", "-s", "1920x1080"), [])
+        self.assertEqual(parse("x", "-s", "1920X1080").size, "1920x1080")
+        self.assertTrue(any("drop -a" in p for p in self.problems("x", "-s", "1920x1080", "-a", "16:9")))
+        self.assertTrue(any("0.26 to 4.2" in p for p in self.problems("x", "-s", "4000x4000")))
+        self.assertTrue(any("0.26 to 4.2" in p for p in self.problems("x", "-s", "2000x200")))  # 10:1
+        self.assertTrue(self.problems("x", "-m", "2.1", "-s", "1920x1080"))
+        self.assertTrue(self.problems("x", "-s", "1920x1080", "--batch"))
+
+    def test_exact_sizes_are_billed_at_1k_or_2k(self):
+        self.assertEqual(generate.price_tier(parse("x", "-s", "1280x720")), "1K")
+        self.assertEqual(generate.price_tier(parse("x", "-s", "1024x1024")), "1K")
+        self.assertEqual(generate.price_tier(parse("x", "-s", "1920x1080")), "2K")
+        self.assertAlmostEqual(generate.estimate_usd(parse("x", "-s", "1920x1080"), generate.MODELS["3"]), 0.0504)
+
+    def test_upscale_rules(self):
+        self.assertEqual(parse("--upscale", "-i", self.photo).size, "2K")  # its own default target
+        self.assertEqual(self.problems("--upscale", "-i", self.photo), [])
+        self.assertEqual(self.problems("--upscale", "--follow-up", "v1_x", "-s", "4K"), [])
+        self.assertTrue(any("no prompt" in p for p in self.problems("sharpen", "--upscale", "-i", self.photo)))
+        self.assertTrue(any("2K, 4K or 8K" in p for p in self.problems("--upscale", "-i", self.photo, "-s", "1K")))
+        self.assertTrue(any("needs the images" in p for p in self.problems("--upscale")))
+        self.assertTrue(any("drop -a" in p for p in self.problems("--upscale", "-i", self.photo, "-a", "1:1")))
+        self.assertTrue(any("2K input" in p for p in self.problems("--upscale", "-i", self.photo, "-s", "8K")))
+        self.assertEqual(self.problems("--upscale", "-i", self.big, "-s", "8K"), [])
+
+    def test_layers_rules_prompt_and_aspect(self):
+        wide = write_png(self.dir / "wide.png", 1344, 756)
+        args = parse("--layers", "-i", wide)
+        generate.prepare_layers(args)
+        self.assertIn("full-canvas registered layers", args.prompt)
+        self.assertEqual((args.aspect, args.thinking), ("16:9", "high"))
+        self.assertEqual(generate.check(args, generate.MODELS["3"]), [])
+        self.assertTrue(any("exactly one" in p for p in self.problems("--layers", "-i", wide, "-i", wide)))
+        self.assertTrue(any("--layers needs a model" in p for p in self.problems("--layers", "-i", wide, "-m", "2.1")))
+        self.assertTrue(any("3 to 6" in p for p in self.problems("--layers", "8", "-i", wide)))
+        self.assertTrue(any("drop --format jpeg" in p for p in self.problems("--layers", "-i", wide, "--format", "jpeg")))
+        self.assertTrue(any("opaque" in p for p in self.problems("--layers", "-i", wide, "--background", "transparent")))
+        self.assertEqual(parse("--layers", "4", "-i", wide, "-t", "minimal").thinking, "minimal")
+
+    def test_svg_rules(self):
+        self.assertEqual(self.problems("poster", "--svg"), [])
+        self.assertTrue(any("single turn" in p for p in self.problems("poster", "--svg", "--follow-up")))
+        self.assertTrue(any("tools" in p for p in self.problems("poster", "--svg", "--search")))
+
+    def test_mask_rules(self):
+        mask = write_png(self.dir / "mask.png", 1024, 1024, color_type=0)
+        self.assertEqual(self.problems("Replace it", "-i", self.photo, "--mask", mask), [])
+        self.assertTrue(any("first -i" in p for p in self.problems("Replace it", "--mask", mask)))
+        wrong = write_png(self.dir / "wrong.png", 1000, 1000, color_type=0)
+        self.assertTrue(any("must match" in p for p in self.problems("x", "-i", self.photo, "--mask", wrong)))
+        jpeg_mask = self.dir / "mask.jpg"
+        jpeg_mask.write_bytes(b"\xff\xd8\xff\xd9")
+        self.assertTrue(any("must be a PNG" in p for p in self.problems("x", "-i", self.photo, "--mask", str(jpeg_mask))))
+        rgba = write_png(self.dir / "rgba.png", 1024, 1024, color_type=6)
+        self.assertTrue(any("opaque" in p for p in self.problems("x", "-i", rgba, "--mask", mask)))
+        huge, huge_mask = write_png(self.dir / "huge.png", 4096, 4096), write_png(self.dir / "hm.png", 4096, 4096, 0)
+        self.assertTrue(any("larger than 2K" in p for p in self.problems("x", "-i", huge, "--mask", huge_mask)))
+        self.assertTrue(any("separate tasks" in p
+                            for p in self.problems("x", "-i", self.photo, "--mask", mask, "--svg")))
+
+    def test_video_rules(self):
+        self.assertEqual(self.problems("thumbnail", "--video", "https://www.youtube.com/watch?v=abc"), [])
+        self.assertEqual(self.problems("thumbnail", "-m", "2.1", "--video", "https://youtu.be/abc"), [])
+        self.assertTrue(any("needs a model" in p
+                            for p in self.problems("t", "-m", "pro", "--video", "https://youtu.be/abc")))
+        self.assertTrue(any("Video not found" in p for p in self.problems("t", "--video", "missing.mp4")))
+        clip = self.dir / "clip.gif"
+        clip.write_bytes(b"GIF")
+        self.assertTrue(any("Unknown video type" in p for p in self.problems("t", "--video", str(clip))))
+
+    def test_new_options_stay_out_of_batch_jobs(self):
+        self.assertEqual(self.problems("x", "--batch", "-s", "8K"), [])
+        for extra in (("--background", "transparent"), ("--svg",), ("--layers", "-i", self.photo)):
+            self.assertTrue(any("cannot be combined with --batch" in p
+                                for p in self.problems("x", "--batch", *extra)), extra)
+
+
+class Model3RequestTests(unittest.TestCase):
+    def params(self, *argv, images=(), previous=None):
+        args = parse(*argv)
+        generate.prepare_layers(args)
+        return generate.request_params(args, generate.MODELS[args.model], list(images), previous)
+
+    def test_plain_request(self):
+        params = self.params("A cat", "-s", "2K", "-a", "16:9")
+        self.assertEqual(params["model"], "gemini-nano-banana-3")
+        self.assertEqual(params["input"], [{"type": "text", "text": "A cat"}])
+        self.assertEqual(params["response_format"], {"type": "image", "image_size": "2K", "aspect_ratio": "16:9"})
+        self.assertNotIn("generation_config", params)
+
+    def test_transparent_png(self):
+        params = self.params("An icon", "--background", "transparent", "--format", "png")
+        self.assertEqual(params["response_format"]["background"], "transparent")
+        self.assertEqual(params["response_format"]["mime_type"], "image/png")
+
+    def test_exact_size_goes_into_image_config(self):
+        params = self.params("A hero", "-s", "1920x1080")
+        self.assertNotIn("image_size", params["response_format"])
+        self.assertEqual(params["generation_config"]["image_config"], {"image_size": "1920x1080"})
+
+    def test_mask_annotations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mask = write_png(Path(tmp) / "m.png", 8, 8, 0)
+            params = self.params("Replace it", "-i", "base.jpg", "-i", "ref.jpg", "--mask", mask,
+                                 images=[("BASE", "image/jpeg"), ("REF", "image/jpeg")])
+        blocks = params["input"]
+        self.assertEqual(blocks[1]["annotations"], [{"type": "image_metadata", "reference_type": "base_image"}])
+        self.assertNotIn("annotations", blocks[2])
+        self.assertEqual((blocks[3]["mime_type"], blocks[3]["annotations"][0]["reference_type"]), ("image/png", "mask"))
+
+    def test_upscale_sends_images_only(self):
+        params = self.params("--upscale", "-s", "8K", "-i", "a.png", images=[("A", "image/png")])
+        self.assertEqual([b["type"] for b in params["input"]], ["image"])
+        self.assertEqual(params["generation_config"], {"image_config": {"task": "upscale"}})
+        self.assertEqual(params["response_format"], {"type": "image", "image_size": "8K"})
+        follow = self.params("--upscale", "--follow-up", "v1_x", previous="v1_x")
+        self.assertNotIn("input", follow)
+        self.assertEqual(follow["previous_interaction_id"], "v1_x")
+
+    def test_svg_and_layers(self):
+        svg = self.params("Poster", "--svg", "-a", "3:4")
+        self.assertEqual(svg["generation_config"]["image_config"], {"task": "svg_layering"})
+        self.assertEqual(svg["response_modalities"], ["text", "image"])
+        layers = self.params("--layers", "-i", "p.png", images=[("P", "image/png")])
+        self.assertEqual(layers["response_format"]["mime_type"], "image/png")
+        self.assertEqual(layers["generation_config"], {"thinking_level": "high"})
+        self.assertIn("Decompose this image into 3 to 6", layers["input"][0]["text"])
+
+    def test_video_blocks(self):
+        params = self.params("Thumbnail", "--video", "https://www.youtube.com/watch?v=abc")
+        self.assertEqual(params["input"][-1], {"type": "video", "uri": "https://www.youtube.com/watch?v=abc",
+                                               "mime_type": "video/mp4"})
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = Path(tmp) / "c.MOV"
+            clip.write_bytes(b"movie")
+            block_ = generate.video_block(str(clip))
+        self.assertEqual((block_["mime_type"], base64.b64decode(block_["data"])), ("video/mov", b"movie"))
+
+    def test_the_call_gets_the_long_timeout(self):
+        client = fake_client(image_response(1))
+        generate.interact(client, parse("x"), generate.MODELS["3"], [], None)
+        self.assertEqual(client.interactions.calls[0]["timeout"], generate.TIMEOUT_SECONDS)
+
+
+class Model3EstimateTests(unittest.TestCase):
+    def estimate(self, *argv):
+        args = parse(*argv)
+        return generate.estimate_usd(args, generate.MODELS[args.model])
+
+    def test_calls_with_several_images(self):
+        self.assertAlmostEqual(self.estimate("--layers", "-i", "p.png"), 0.0336 * 6)
+        self.assertAlmostEqual(self.estimate("--layers", "4", "-i", "p.png"), 0.0336 * 4)
+        self.assertAlmostEqual(self.estimate("--upscale", "-i", "a.png", "-i", "b.png", "-s", "4K"), 0.113 * 2)
+        self.assertAlmostEqual(self.estimate("Poster", "--svg"), 0.0336 * 2)
+        self.assertAlmostEqual(self.estimate("x", "-s", "8K", "--batch"), 0.1701)
+
+
+def multi_image_response(mimes):
+    blocks = [block("image", data=PNG_B64, mime_type=m) for m in mimes]
+    usage = interaction_usage(image=1120 * len(mimes), thinking=7207)
+    return interaction([block("model_output", content=blocks)], id="v1_multi", usage=usage)
+
+
+class Model3RunTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_args(self, response, *argv):
+        args = parse(*argv)
+        generate.prepare_layers(args)
+        model = generate.MODELS[args.model]
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = generate.run_interactions(fake_client(response), args, model, [], None, self.dir, None,
+                                             generate.estimate_usd(args, model))
+        return code, out.getvalue()
+
+    def test_layers_are_saved_with_their_share_of_the_cost(self):
+        code, out = self.run_args(multi_image_response(["image/png"] * 5), "--layers", "-i", "p.png")
+        self.assertEqual(code, 0)
+        self.assertIn("(background layer)", out)
+        self.assertIn("(layer 4 of 4 in front of the background)", out)
+        self.assertIn("one call returned 5 images", out)
+        self.assertIn("Compare the layers", out)
+        metas = [nb_shared.read_sidecar(p) for p in sorted(self.dir.glob("*.png"))]
+        self.assertEqual([m["part"] for m in metas], [(i, 5) for i in range(1, 6)])
+        self.assertEqual({m["task"] for m in metas}, {"layers"})
+        total = 5 * 0.0336 + 7207 * 7.5 / 1e6 + 15 * 1.5 / 1e6
+        self.assertAlmostEqual(sum(m["cost"] for m in metas), total, places=3)
+
+    def test_svg_is_saved_as_svg_next_to_its_preview(self):
+        code, out = self.run_args(multi_image_response(["image/svg+xml", "image/png"]), "Poster", "--svg")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(list(self.dir.glob("*.svg"))), 1)
+        self.assertIn("(layered SVG)", out)
+        self.assertIn("(flattened preview)", out)
+        self.assertNotIn("contact sheet", out)  # one raster image only
+
+    def test_upscale_sidecar_has_no_prompt_but_the_task(self):
+        code, _ = self.run_args(image_response(1), "--upscale", "-i", "a.png")
+        self.assertEqual(code, 0)
+        meta = nb_shared.read_sidecar(next(self.dir.glob("*.png")))
+        self.assertEqual((meta["task"], meta["size"], meta["inputs"]), ("upscale", "2K", ["a.png"]))
+        self.assertIn("upscale", meta["prompt"])
 
 
 if __name__ == "__main__":

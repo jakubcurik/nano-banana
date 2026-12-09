@@ -27,13 +27,16 @@ if str(HERE) not in sys.path:
 import nb_shared  # noqa: E402  (next to this script; standard library only)
 
 DEFAULT_DIR = ".cache/nano-banana"
-IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".avif")
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".avif", ".svg")
 GENERATE = HERE / "generate.py"
 
 
 def repeat_command(meta):
     """A shell command that runs the same prompt and options again (a new image, not the same one)."""
-    parts = ["uv", "run", "--script", str(GENERATE), meta["prompt"]]
+    upscale = meta.get("task") == "upscale"
+    parts = ["uv", "run", "--script", str(GENERATE)] + ([] if upscale else [meta["prompt"]])
+    if meta.get("task"):
+        parts.append({"upscale": "--upscale", "svg": "--svg", "layers": "--layers"}[meta["task"]])
     if meta.get("model"):
         parts += ["-m", meta["model"]]
     if meta.get("size"):
@@ -44,8 +47,14 @@ def repeat_command(meta):
         parts += ["-t", meta["thinking"]]
     if meta.get("search"):
         parts.append("--search")
+    if meta.get("background"):
+        parts += ["--background", meta["background"]]
     for path in meta.get("inputs") or []:
         parts += ["-i", path]
+    if meta.get("mask"):
+        parts += ["--mask", meta["mask"]]
+    if meta.get("video"):
+        parts += ["--video", meta["video"]]
     if meta.get("follows"):
         parts += ["--follow-up", meta["follows"]]
     return " ".join(shlex.quote(p) for p in parts)
@@ -68,7 +77,8 @@ def collect(folder, page_dir):
             "sort": stat.st_mtime, "kb": round(stat.st_size / 1024), "model": meta["model"], "size": meta["size"],
             "aspect": meta["aspect"], "thinking": meta["thinking"], "search": meta["search"],
             "inputs": meta["inputs"], "id": meta["id"], "follows": meta["follows"], "batch_job": meta["batch_job"],
-            "seconds": meta["seconds"], "cost": meta["cost"], "prompt": meta["prompt"],
+            "seconds": meta["seconds"], "cost": meta["cost"], "prompt": meta["prompt"], "task": meta["task"],
+            "background": meta["background"], "mask": meta["mask"], "part": meta["part"],
             "grounded": bool(meta["suggestions"]), "command": repeat_command(meta),
         })
     items.sort(key=lambda item: item["sort"], reverse=True)
@@ -225,7 +235,9 @@ function card(item) {
   add(item.cost != null ? item.cost.toFixed(4) + " USD" : "", "cost");
   add(item.model ? "model " + item.model : "");
   add(item.size); add(item.aspect); add(item.thinking ? "thinking " + item.thinking : "");
-  add(item.search ? "search" : ""); add(item.batch_job ? "batch" : "");
+  add(item.search ? "search" : ""); add(item.batch_job ? "batch" : ""); add(item.task || "");
+  add(item.background ? "background " + item.background : ""); add(item.mask ? "mask" : "");
+  add(item.part ? item.part[0] + "/" + item.part[1] : "");
   add(item.seconds != null ? item.seconds.toFixed(1) + " s" : "");
   const dims = el("span", { className: "chip", textContent: "…" });
   chips.append(dims);

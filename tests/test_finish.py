@@ -205,6 +205,54 @@ class CommandTests(unittest.TestCase):
         self.assertIn("X,Y,W,H", str(run(photo, "--mark", "1,2,3")[0]))
         self.assertIn("cannot be combined", str(run(photo, "--mark", "1,1,5,5", "--lock")[0]))
 
+    def test_mask_area_writes_a_binary_png_of_the_image_size(self):
+        photo = self.dir / "photo.jpg"
+        Image.new("RGB", (640, 480), (200, 200, 200)).save(photo, quality=95)
+        code, out, _ = run(photo, "--mask-area", "100,80,120,90", "--mask-area", "400,300,50,50")
+        self.assertEqual(code, 0, out)
+        with Image.open(self.dir / "photo-mask.png") as mask:
+            self.assertEqual((mask.format, mask.mode, mask.size), ("PNG", "L", (640, 480)))
+            self.assertEqual(sorted(set(mask.getdata())), [0, 255])
+            self.assertEqual((mask.getpixel((100, 80)), mask.getpixel((219, 169)), mask.getpixel((220, 170))),
+                             (255, 255, 0))
+            self.assertEqual(mask.getpixel((420, 320)), 255)
+        self.assertIn("--mask", out)
+        self.assertIn("outside the image", str(run(photo, "--mask-area", "600,400,100,100")[0]))
+        self.assertIn("must be a PNG", str(run(photo, "--mask-area", "1,1,5,5", "-o", self.dir / "m.jpg")[0]))
+        self.assertIn("not both", str(run(photo, "--mask-area", "1,1,5,5", "--mark", "1,1,5,5")[0]))
+        self.assertIn("cannot be combined", str(run(photo, "--mask-area", "1,1,5,5", "--size", "10x10")[0]))
+
+    def test_mask_area_follows_the_exif_rotation(self):
+        photo = self.dir / "camera.jpg"
+        exif = Image.Exif()
+        exif[0x0112] = 6  # stored landscape, displayed portrait
+        Image.new("RGB", (600, 400), (90, 90, 90)).save(photo, exif=exif)
+        code, out, _ = run(photo, "--mask-area", "10,10,50,50")
+        self.assertEqual(code, 0, out)
+        with Image.open(self.dir / "camera-mask.png") as mask:
+            self.assertEqual(mask.size, (400, 600))
+
+    def test_large_mask_image_gets_a_warning(self):
+        photo = self.dir / "large.png"
+        Image.new("RGB", (3000, 3000), (90, 90, 90)).save(photo)
+        code, _, err = run(photo, "--mask-area", "10,10,50,50")
+        self.assertEqual(code, 0)
+        self.assertIn("up to 2K", err)
+
+    def test_grid_shows_transparency_on_a_checkerboard(self):
+        layer, opaque = self.dir / "layer.png", self.dir / "photo.png"
+        Image.new("RGBA", (400, 400), (0, 0, 0, 0)).save(layer)
+        Image.new("RGB", (400, 400), (10, 120, 10)).save(opaque)
+        code, out, _ = run(layer, opaque, "--grid")
+        self.assertEqual(code, 0, out)
+        with Image.open(self.dir / "layer-grid.jpg") as sheet:
+            # the middle of the first tile, away from its number label
+            tile = sheet.crop((sheet.width // 8, sheet.height // 3, sheet.width * 3 // 8,
+                               sheet.height * 2 // 3)).convert("L")
+            low, high = tile.getextrema()
+            self.assertGreater(low, 150)  # light and mid grey squares, not black
+            self.assertGreater(high - low, 20)
+
     def test_large_background_removal_is_fast(self):
         import time
         big = icon().resize((2000, 2000), Image.Resampling.NEAREST)

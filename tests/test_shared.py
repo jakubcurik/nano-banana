@@ -86,6 +86,81 @@ class SidecarTests(unittest.TestCase):
         parsed = nb_shared.parse_sidecar("# model unknown | size unknown | aspect auto | batch job batches/1\n\nx\n")
         self.assertEqual((parsed["size"], parsed["batch_job"], parsed["id"]), (None, "batches/1", None))
 
+    def test_round_trip_of_model_3_fields(self):
+        meta = {"model": "3", "size": "1920x1080", "aspect": None, "thinking": "high", "search": False,
+                "task": "layers", "background": "transparent", "mask": "out/photo-mask.png",
+                "video": "https://www.youtube.com/watch?v=x", "inputs": ["photo.jpg"], "id": "v1_c",
+                "cost": 0.0449, "part": (2, 5)}
+        parsed = nb_shared.parse_sidecar(nb_shared.format_sidecar(meta, "Decompose"))
+        for key in ("model", "size", "aspect", "thinking", "task", "background", "mask", "video", "inputs", "id",
+                    "cost", "part"):
+            self.assertEqual(parsed[key], meta[key], key)
+        self.assertEqual(nb_shared.parse_sidecar("# model 3 | 8K | aspect auto | upscale\n\nx\n")["size"], "8K")
+
+    def test_normalize_size(self):
+        self.assertEqual([nb_shared.normalize_size(s) for s in ("0.5k", "512", "2k", "8K", "1920X1080", "640×480")],
+                         ["512", "512", "2K", "8K", "1920x1080", "640x480"])
+
+
+def png_header(width, height, color_type=2, trns=False):
+    """The first bytes of a PNG: signature, IHDR, an optional tRNS chunk, IEND. Enough for image_info."""
+    def chunk(kind, data):
+        return len(data).to_bytes(4, "big") + kind + data + b"\0\0\0\0"
+    ihdr = width.to_bytes(4, "big") + height.to_bytes(4, "big") + bytes([8, color_type, 0, 0, 0])
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + (chunk(b"tRNS", b"\0\0") if trns else b"")
+            + chunk(b"IEND", b""))
+
+
+def jpeg_header(width, height, orientation=None):
+    """SOI, an optional APP1 Exif segment with the orientation tag, and a baseline frame header."""
+    data = b"\xff\xd8"
+    if orientation:
+        tiff = b"MM\x00\x2a" + (8).to_bytes(4, "big") + (1).to_bytes(2, "big")
+        tiff += (0x0112).to_bytes(2, "big") + (3).to_bytes(2, "big") + (1).to_bytes(4, "big")
+        tiff += orientation.to_bytes(2, "big") + b"\0\0" + b"\0\0\0\0"
+        app1 = b"Exif\x00\x00" + tiff
+        data += b"\xff\xe1" + (len(app1) + 2).to_bytes(2, "big") + app1
+    sof = bytes([8]) + height.to_bytes(2, "big") + width.to_bytes(2, "big") + bytes([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1])
+    return data + b"\xff\xc0" + (len(sof) + 2).to_bytes(2, "big") + sof + b"\xff\xd9"
+
+
+class ImageInfoTests(TempDirTest):
+    def info(self, data, name="x.bin"):
+        path = self.dir / name
+        path.write_bytes(data)
+        return nb_shared.image_info(path)
+
+    def test_png_size_and_alpha(self):
+        self.assertEqual(self.info(png_header(1024, 768)),
+                         {"format": "png", "width": 1024, "height": 768, "alpha": False, "orientation": 1})
+        self.assertTrue(self.info(png_header(10, 10, color_type=6))["alpha"])
+        self.assertTrue(self.info(png_header(10, 10, color_type=3, trns=True))["alpha"])
+
+    def test_jpeg_size_and_exif_orientation(self):
+        info = self.info(jpeg_header(4032, 3024))
+        self.assertEqual((info["format"], info["width"], info["height"], info["orientation"]), ("jpeg", 4032, 3024, 1))
+        rotated = self.info(jpeg_header(4032, 3024, orientation=6))
+        self.assertEqual(rotated["orientation"], 6)
+        self.assertEqual(nb_shared.displayed_size(rotated), (3024, 4032))
+
+    def test_webp_sizes(self):
+        lossy = b"RIFF\0\0\0\0WEBPVP8 " + b"\0" * 10 + (300).to_bytes(2, "little") + (200).to_bytes(2, "little")
+        self.assertEqual((self.info(lossy)["width"], self.info(lossy)["height"]), (300, 200))
+        extended = (b"RIFF\0\0\0\0WEBPVP8X" + b"\0\0\0\0" + bytes([0x10, 0, 0, 0])
+                    + (299).to_bytes(3, "little") + (199).to_bytes(3, "little"))
+        self.assertEqual(self.info(extended), {"format": "webp", "width": 300, "height": 200, "alpha": True,
+                                               "orientation": 1})
+
+    def test_other_files_give_none(self):
+        self.assertIsNone(self.info(b"GIF89a...."))
+        self.assertIsNone(self.info(b"\xff\xd8\xff\xe0broken"))
+        self.assertIsNone(nb_shared.image_info(self.dir / "missing.png"))
+
+    def test_patches(self):
+        self.assertEqual(nb_shared.patches(2048, 2048), 4096)
+        self.assertEqual(nb_shared.patches(2720, 1530), 85 * 48)
+        self.assertEqual(nb_shared.patches(1, 1), 1)
+
 
 class ProjectTests(TempDirTest):
     def make_repo(self):

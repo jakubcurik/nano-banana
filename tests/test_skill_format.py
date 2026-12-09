@@ -110,10 +110,10 @@ class PriceDocTests(unittest.TestCase):
             for key, model in self.models.items():
                 row = re.search(rf"^\| `{re.escape(key)}` \(`{re.escape(model['id'])}`\) \|.*$", text, re.M)
                 self.assertIsNotNone(row, f"{readme.name} has no table row for model {key}")
-                cells = [c.strip() for c in row.group(0).strip("|").split("|")][-3:]
+                cells = [c.strip() for c in row.group(0).strip("|").split("|")][-4:]
                 found = [numbers(c)[0] if numbers(c) else None for c in cells]
                 expected = [round(model["sizes"][s]["price"], 3) if s in model["sizes"] else None
-                            for s in ("1K", "2K", "4K")]
+                            for s in ("1K", "2K", "4K", "8K")]
                 self.assertEqual(found, expected, f"{readme.name} prices for model {key}")
 
 

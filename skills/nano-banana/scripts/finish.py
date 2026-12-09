@@ -4,7 +4,7 @@
 # dependencies = ["pillow>=10.1"]
 # ///
 """Finish generated images for the web: exact size, web format, transparent background, icon sets,
-a numbered contact sheet of variants, a marked area for an edit, and the project's asset lockfile.
+a numbered contact sheet of variants, a marked area or a mask for an edit, and the project's asset lockfile.
 
 Run it with uv, which installs Pillow on the fly:
     uv run --script finish.py image.jpg --size 1200x630 --format webp
@@ -12,6 +12,7 @@ Run it with uv, which installs Pillow on the fly:
     uv run --script finish.py a.jpg b.jpg c.jpg d.jpg --grid
     uv run --script finish.py logo.jpg --preset icons -o public/
     uv run --script finish.py photo.jpg --mark 820,310,240,180
+    uv run --script finish.py photo.jpg --mask-area 820,310,240,180
     uv run --script finish.py hero.jpg --size 1920x1080 --format webp -o public/hero.webp --lock
 
 Steps for one image, in this order (each one optional):
@@ -33,6 +34,10 @@ Steps for one image, in this order (each one optional):
 Separate modes:
   --grid                 lay 2 or more images out in a numbered contact sheet (long side at most 1568 px).
   --mark X,Y,W,H         draw a box around that area on a copy, to point the model at the part to edit.
+  --mask-area X,Y,W,H    write a binary PNG mask of the image's exact size, white inside the area(s) and black
+                         elsewhere, for generate.py --mask (model 3 edits only the white area). Repeatable.
+
+Images are read in their displayed orientation (EXIF rotation applied), as the API and viewers see them.
 
 Results go next to the input unless -o gives a path. Nothing is written into the skill's own folder.
 """
@@ -97,11 +102,11 @@ def parse_color(text):
     raise ValueError(f"Color must look like #f0f0f0 or 240,240,240, not {text!r}.")
 
 
-def parse_box(text):
+def parse_box(text, option="--mark"):
     """'820,310,240,180' -> (820, 310, 240, 180): left, top, width, height in pixels."""
     parts = [p.strip() for p in (text or "").split(",")]
     if len(parts) != 4 or not all(p.isdigit() for p in parts):
-        raise ValueError(f"--mark needs X,Y,W,H in pixels (left, top, width, height), not {text!r}.")
+        raise ValueError(f"{option} needs X,Y,W,H in pixels (left, top, width, height), not {text!r}.")
     x, y, w, h = (int(p) for p in parts)
     if w < 1 or h < 1:
         raise ValueError("The marked area needs a width and height of at least 1 pixel.")
@@ -214,8 +219,29 @@ def label_font(size):
         return ImageFont.load_default()
 
 
+def checkerboard(size, square=12, light=(236, 236, 236), dark=(198, 198, 198)):
+    """A grey checkerboard, the usual backdrop that shows where an image is transparent."""
+    board = Image.new("RGB", size, light)
+    draw = ImageDraw.Draw(board)
+    for y in range(0, size[1], square):
+        for x in range((y // square) % 2 * square, size[0], square * 2):
+            draw.rectangle((x, y, x + square - 1, y + square - 1), fill=dark)
+    return board
+
+
+def on_checkerboard(image):
+    """An RGB copy with transparent parts shown over a checkerboard (opaque images are returned as RGB)."""
+    if image.mode not in ("RGBA", "LA", "P") or image.convert("RGBA").getextrema()[3][0] == 255:
+        return image.convert("RGB")
+    rgba = image.convert("RGBA")
+    board = checkerboard(rgba.size)
+    board.paste(rgba, mask=rgba.getchannel("A"))
+    return board
+
+
 def make_grid(images, max_side=GRID_MAX_SIDE, gap=GRID_GAP):
-    """A numbered contact sheet; tiles share the first image's aspect ratio, others are fitted inside."""
+    """A numbered contact sheet; tiles share the first image's aspect ratio, others are fitted inside.
+    Transparent images (layers, cutouts) sit on a checkerboard so their edges stay visible."""
     cols, rows = grid_shape(len(images))
     aspect = images[0].width / images[0].height
     cell_w = min((max_side - gap * (cols + 1)) / cols, (max_side - gap * (rows + 1)) / rows * aspect)
@@ -226,7 +252,7 @@ def make_grid(images, max_side=GRID_MAX_SIDE, gap=GRID_GAP):
     for i, image in enumerate(images):
         col, row = i % cols, i // cols
         x0, y0 = gap + col * (cell_w + gap), gap + row * (cell_h + gap)
-        tile = ImageOps.contain(flatten(image), (cell_w, cell_h), Image.Resampling.LANCZOS)
+        tile = ImageOps.contain(on_checkerboard(image), (cell_w, cell_h), Image.Resampling.LANCZOS)
         sheet.paste(tile, (x0 + (cell_w - tile.width) // 2, y0 + (cell_h - tile.height) // 2))
         text = str(i + 1)
         left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
@@ -273,6 +299,18 @@ def draw_mark(image, box, color=(255, 0, 0)):
     return marked
 
 
+def make_mask(size, boxes):
+    """A binary mask (mode L): white (255) inside the boxes, black elsewhere, exactly `size`."""
+    width, height = size
+    mask = Image.new("L", size, 0)
+    draw = ImageDraw.Draw(mask)
+    for x, y, w, h in boxes:
+        if x + w > width or y + h > height:
+            raise ValueError(f"The area {x},{y},{w},{h} reaches outside the image ({width}x{height}).")
+        draw.rectangle((x, y, x + w - 1, y + h - 1), fill=255)
+    return mask
+
+
 # ---------- lockfile ----------
 
 def sha256(path):
@@ -304,6 +342,7 @@ def record_lock(outputs, source, finish_params, today=None):
     if meta:  # the lockfile is committed: no absolute paths from somebody's disk
         meta["inputs"] = [project_relative(p, root) for p in meta["inputs"]]
         meta["brand"] = project_relative(meta["brand"], root) if meta["brand"] else None
+        meta["mask"] = project_relative(meta["mask"], root) if meta["mask"] else None
     warning = None if meta else (f"{Path(source).with_suffix('.txt')} is missing, so the prompt and model are "
                                  "unknown; only the finishing steps were recorded.")
     for output in outputs:
@@ -314,7 +353,8 @@ def record_lock(outputs, source, finish_params, today=None):
         entry = {"source": Path(source).name, "finish": finish_params, "sha256": sha256(output),
                  "created": (today or date.today()).isoformat()}
         if meta:
-            entry.update({k: meta[k] for k in ("prompt", "model", "size", "aspect", "thinking", "search", "inputs")})
+            entry.update({k: meta[k] for k in ("prompt", "model", "size", "aspect", "thinking", "search", "inputs",
+                                               "task", "background", "mask", "video")})
             # the cost of generating the source image; several files finished from one source repeat it
             entry.update({"interaction_id": meta["id"], "follows": meta["follows"], "batch_job": meta["batch_job"],
                           "brand": meta["brand"], "source_cost_usd": meta["cost"]})
@@ -346,6 +386,9 @@ def build_parser():
     ap.add_argument("--grid", action="store_true", help="numbered contact sheet of 2 or more images")
     ap.add_argument("--mark", metavar="X,Y,W,H", help="draw a box around this area on a copy (for an edit)")
     ap.add_argument("--mark-color", default="#ff0000", help="color of the --mark box (default #ff0000)")
+    ap.add_argument("--mask-area", action="append", metavar="X,Y,W,H",
+                    help="write a binary PNG mask (white = edit) of the image's size for generate.py --mask; "
+                         "repeat for several areas")
     ap.add_argument("--lock", action="store_true",
                     help=f"record the result in the project's {LOCK_FILE} (from the input's sidecar .txt)")
     return ap
@@ -367,12 +410,13 @@ def main(argv=None):
         background = parse_color(a.background)
         mark_color = parse_color(a.mark_color)
         box = parse_box(a.mark) if a.mark else None
+        mask_boxes = [parse_box(b, "--mask-area") for b in a.mask_area or []]
     except ValueError as exc:
         sys.exit(str(exc))
 
     steps = {"--size": a.size, "--transparent": a.transparent, "--preset": a.preset, "--lock": a.lock}
     if a.grid:
-        clash = [name for name, value in {**steps, "--mark": a.mark}.items() if value]
+        clash = [name for name, value in {**steps, "--mark": a.mark, "--mask-area": a.mask_area}.items() if value]
         if clash:
             sys.exit(f"--grid only lays images out; it cannot be combined with {', '.join(clash)}.")
         if len(sources) < 2:
@@ -380,13 +424,20 @@ def main(argv=None):
         return run_grid(a, sources)
     if len(sources) > 1:
         sys.exit("Several input images need --grid. Finish them one at a time otherwise.")
+    if a.mark and a.mask_area:
+        sys.exit("Use --mark (a box the model sees) or --mask-area (a mask for --mask), not both.")
     if a.mark:
         clash = [name for name, value in steps.items() if value]
         if clash:
             sys.exit(f"--mark only draws the box; it cannot be combined with {', '.join(clash)}.")
         return run_mark(a, sources[0], box, mark_color)
+    if a.mask_area:
+        clash = [name for name, value in {**steps, "--format": a.format}.items() if value]
+        if clash:
+            sys.exit(f"--mask-area only writes the mask (always PNG); it cannot be combined with {', '.join(clash)}.")
+        return run_mask(a, sources[0], mask_boxes)
     if not any((a.size, a.format, a.transparent, a.preset, a.out)):
-        sys.exit("Nothing to do: give --size, --format, --transparent, --preset, --grid, --mark or -o.")
+        sys.exit("Nothing to do: give --size, --format, --transparent, --preset, --grid, --mark, --mask-area or -o.")
     if a.preset == "icons":
         if a.size or a.format:
             sys.exit("--preset icons sets its own sizes and formats; drop --size and --format.")
@@ -401,8 +452,12 @@ def main(argv=None):
 
 
 def open_image(path):
+    """The image as displayed: a camera JPEG with an EXIF rotation comes back upright."""
     image = Image.open(path)
     image.load()
+    fmt = image.format
+    image = ImageOps.exif_transpose(image)
+    image.format = fmt  # exif_transpose returns a copy without it; run_single uses it as the default format
     return image
 
 
@@ -509,6 +564,28 @@ def run_mark(a, source, box, color):
     print(f"Saved: {path} (box around {w}x{h} px at {x},{y})")
     print("Pass it with -i and refer to \"the area inside the red box\" (or the color you chose); ask the model to "
           "remove the box. Check the result: the model may do less than asked.")
+
+
+def run_mask(a, source, boxes):
+    image = open_image(source)
+    try:
+        mask = make_mask(image.size, boxes)
+    except ValueError as exc:
+        sys.exit(str(exc))
+    path = Path(a.out) if a.out else source.with_name(f"{source.stem}-mask.png")
+    if path.suffix.lower() != ".png":
+        sys.exit("A mask must be a PNG (Google rejects lossy masks); give -o a .png path.")
+    refuse_unsafe(path, [source])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mask.save(path, "PNG", optimize=True)
+    share = mask.histogram()[255] / (mask.width * mask.height)
+    print(f"Saved: {path} ({mask.width}x{mask.height}, white area {share:.1%} of the image)")
+    over = image.width * image.height > 2048 * 2048 * 1.05 or min(image.size) < 512
+    if over:
+        print("Warning: masked edits take images from 512x512 up to 2K. Scale the image first (--size 2048x) and "
+              "make the mask from that copy.", file=sys.stderr)
+    print(f'Edit with: generate.py "what to do inside the area" -i "{source}" --mask "{path}" (model 3). Include '
+          "everything that should change in the white area; the edge may be blended a little.")
 
 
 if __name__ == "__main__":

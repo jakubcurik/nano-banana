@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["google-genai>=3.6,<4"]
+# dependencies = ["google-genai>=3.8,<4"]
 # ///
 """Generate and edit images with Google's Nano Banana models (Gemini API).
 
 Run it with uv, which installs google-genai on the fly:
     uv run --script generate.py "your prompt" [options]
 
-Regular generation uses the Interactions API (client.interactions.create), which
+Regular generation uses the Interactions API (client.interactions.create, v1beta), which
 Google recommends for the Nano Banana models. --batch uses the Batch API, which
 still takes the generateContent format; a submitted job is recorded in the output
 folder (batch-jobs.json) and collected with --batch-result, in the same run or later.
+
+Model 3 (Nano Banana 3, the default) adds transparent PNGs (--background transparent), hard-mask edits
+(--mask), direct upscaling to 2K/4K/8K (--upscale), layer decomposition (--layers), layered SVG (--svg),
+8K output and exact pixel sizes (-s 1920x1080). Calls that return several images (layers, several
+cutouts) save every image and split the call's cost between them.
 
 The API key is read from GEMINI_API_KEY (or GOOGLE_API_KEY), otherwise from
 ~/.config/nano-banana/api-key.
@@ -40,8 +45,29 @@ import nb_shared  # noqa: E402  (next to this script; standard library only)
 
 CATALOG = json.loads((HERE / "models.json").read_text(encoding="utf-8"))
 MODELS = CATALOG["models"]
-DEFAULT_MODEL = "2.1"
+DEFAULT_MODEL = "3"
 DEFAULT_SIZE = "1K"
+DEFAULT_UPSCALE_SIZE = "2K"  # Google's default for --upscale
+UPSCALE_SIZES = ("2K", "4K", "8K")
+BACKGROUNDS = ("auto", "transparent", "opaque")
+LAYER_COUNTS = range(3, 7)  # Google: 3 to 6 full-canvas layers, the inpainted background first
+MAX_LAYER_IMAGES = 6
+TIMEOUT_SECONDS = 600  # Google asks for at least 300 s for layers, SVG, 4K/8K and upscaling
+# Exact pixel sizes on model 3 (-s 1920x1080): about 0.26 to 4.2 megapixels, up to 1 MP billed as 1K, above as 2K.
+CUSTOM_MIN_PIXELS = 512 * 512
+CUSTOM_MAX_PIXELS = 2048 * 2048
+CUSTOM_1K_PIXELS = 1024 * 1024
+MASK_MIN_PIXELS = 512 * 512
+MASK_MAX_PATCHES = 4096  # the 2K tier in 32 px patches (2048x2048, 2720x1530 ...)
+UPSCALE_8K_MIN_PATCHES = 2048  # 8K upscaling needs a 2K-tier input
+VIDEO_MIME = {".mp4": "video/mp4", ".mpeg": "video/mpeg", ".mpg": "video/mpg", ".mov": "video/mov",
+              ".avi": "video/avi", ".webm": "video/webm", ".wmv": "video/wmv", ".3gp": "video/3gpp",
+              ".flv": "video/x-flv"}
+YOUTUBE = re.compile(r"https?://(www\.|m\.)?(youtube\.com/(watch|shorts/)|youtu\.be/)\S+")
+LAYERS_PROMPT = ("Decompose this image into {count} separate full-canvas registered layers, keeping every element "
+                 "at its exact original pixel coordinates and scale (do not re-center, enlarge, or crop any layer): "
+                 "first the clean, fully inpainted background with all foreground subjects and text removed, then "
+                 "each main foreground subject, object or text group isolated on a transparent background.")
 
 ASPECT_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9",
                  "1:4", "4:1", "1:8", "8:1"]
@@ -192,22 +218,92 @@ def apply_settings(a, env=None, config_file=None, brand=None):
     brand = brand or {}
     a.brand_path = str(brand["path"]) if brand.get("path") else None
     a.model = first(a.model, brand.get("model"), DEFAULT_MODEL)
-    a.size = str(first(a.size, brand.get("size"), DEFAULT_SIZE))
-    a.size = "512" if a.size.lower() in ("512", "0.5k") else a.size.upper()
+    upscale = getattr(a, "upscale", False)
+    # Upscaling has its own default target (2K); the brand kit's size is meant for new images.
+    a.size = nb_shared.normalize_size(first(a.size, None if upscale else brand.get("size"),
+                                            DEFAULT_UPSCALE_SIZE if upscale else DEFAULT_SIZE))
     is_edit = bool(a.image or a.follow_up)
     a.aspect = first(a.aspect, None if is_edit else brand.get("aspect"))
+    if getattr(a, "layers", None) is not None and not a.thinking:
+        a.thinking = "high"  # Google's advice for clean layer boundaries; -t overrides it
     return a
+
+
+def models_with(test):
+    return ", ".join(key for key, m in MODELS.items() if test(m))
+
+
+def has_feature(model, name):
+    return name in model.get("features", ())
+
+
+def custom_size(size):
+    """(width, height) for an exact pixel size such as "1920x1080", else None."""
+    match = nb_shared.CUSTOM_SIZE.fullmatch(size or "")
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def price_tier(a):
+    """The size whose price applies: the size itself, or 1K / 2K for an exact pixel size."""
+    custom = custom_size(a.size)
+    if custom:
+        return "1K" if custom[0] * custom[1] <= CUSTOM_1K_PIXELS * 1.05 else "2K"
+    return a.size
+
+
+def task_of(a):
+    """The special task of this run (upscale, svg, layers) or None for normal generation and edits."""
+    if getattr(a, "upscale", False):
+        return "upscale"
+    if getattr(a, "svg", False):
+        return "svg"
+    return "layers" if getattr(a, "layers", None) is not None else None
 
 
 def check(a, model):
     """Return a list of problems with the requested option combination."""
     errors = []
-    if not a.prompt:
+    task = task_of(a)
+    if sum(bool(x) for x in (a.upscale, a.svg, a.layers is not None, a.mask)) > 1:
+        errors.append("--upscale, --svg, --layers and --mask are separate tasks; use one per run.")
+    for flag, feature in (("--upscale", "upscale"), ("--svg", "svg"), ("--layers", "layers"),
+                          ("--mask", "mask"), ("--background", "background"), ("--video", "video")):
+        used = getattr(a, flag.lstrip("-"))
+        if used is not None and used is not False and not has_feature(model, feature):  # --layers alone is 0
+            errors.append(f"{flag} needs a model that supports it: {models_with(lambda m: has_feature(m, feature))}.")
+    if a.upscale:
+        if a.prompt:
+            errors.append("--upscale takes images only, no prompt (Google rejects text with it). The model enriches "
+                          "the detail by itself.")
+    elif not a.prompt:
         errors.append("Give a prompt, or --prompt-file.")
-    if a.size not in model["sizes"]:
-        errors.append(f"Model {a.model} does not support size {a.size}. Options: {', '.join(model['sizes'])}.")
+    custom = custom_size(a.size)
+    if custom:
+        width, height = custom
+        if not has_feature(model, "custom_size"):
+            errors.append(f"Exact pixel sizes such as {a.size} need model "
+                          f"{models_with(lambda m: has_feature(m, 'custom_size'))}.")
+        elif not (CUSTOM_MIN_PIXELS * 0.95 <= width * height <= CUSTOM_MAX_PIXELS * 1.05
+                  and max(width, height) <= 8 * min(width, height)):
+            errors.append(f"An exact size must have about 0.26 to 4.2 megapixels (512x512 to 2048x2048) and an aspect "
+                          f"ratio within 1:8 to 8:1; {a.size} is outside. Use 1K/2K/4K/8K and finish.py --size.")
+        if a.aspect:
+            errors.append(f"An exact size ({a.size}) sets the shape already; drop -a.")
+        if a.upscale or a.batch:
+            errors.append(f"An exact size ({a.size}) cannot be combined with --upscale or --batch.")
+    elif a.size not in model["sizes"]:
+        errors.append(f"Model {a.model} does not support size {a.size}. Options: {', '.join(model['sizes'])}"
+                      + (", or an exact size such as 1920x1080." if has_feature(model, "custom_size") else "."))
     if a.aspect in EXTREME_RATIOS and not model["extreme_aspect_ratios"]:
-        errors.append(f"Aspect ratio {a.aspect} is only supported by models 2.1 and 2.")
+        errors.append(f"Aspect ratio {a.aspect} is only supported by models "
+                      f"{models_with(lambda m: m['extreme_aspect_ratios'])}.")
+    if a.background == "transparent" and a.format == "jpeg":
+        errors.append("JPEG has no alpha channel: --background transparent needs png (the default for it).")
+    errors += task_problems(a, task)
+    if a.mask:
+        errors += mask_problems(a)
+    if a.video:
+        errors += video_problems(a)
     if a.thinking and a.thinking not in model["thinking"]:
         options = ", ".join(model["thinking"]) or "none (this model always thinks)"
         errors.append(f"Model {a.model} does not support thinking level {a.thinking}. Options: {options}.")
@@ -221,10 +317,12 @@ def check(a, model):
     for path in a.image:
         if not Path(path).is_file():
             errors.append(f"Input image not found: {path}")
-    total = sum(Path(p).stat().st_size for p in a.image if Path(p).is_file())
+    local_video = [a.video] if a.video and not YOUTUBE.match(a.video) else []
+    sent = [p for p in [*a.image, *([a.mask] if a.mask else []), *local_video] if Path(p).is_file()]
+    total = sum(Path(p).stat().st_size for p in sent)
     if total > MAX_INPUT_BYTES:
-        errors.append(f"The input images add up to {total / 1e6:.1f} MB, above the limit of about "
-                      f"{MAX_INPUT_BYTES / 1e6:.0f} MB for images sent with a request (20 MB per request after "
+        errors.append(f"The input files add up to {total / 1e6:.1f} MB, above the limit of about "
+                      f"{MAX_INPUT_BYTES / 1e6:.0f} MB for files sent with a request (20 MB per request after "
                       "encoding). Make them smaller first, e.g. scripts/finish.py IMAGE --size 2048x --format jpeg.")
     if a.name is not None and not re.search(r"[A-Za-z0-9]", a.name):
         errors.append("--name needs at least one letter or digit.")
@@ -243,7 +341,13 @@ def check(a, model):
             errors.append("--follow-up cannot be combined with --batch.")
         if a.format:
             errors.append("--format cannot be combined with --batch.")
-        if model["sizes"].get(a.size, {}).get("batch") is None:
+        extras = [flag for flag, used in (("--background", a.background), ("--mask", a.mask), ("--upscale", a.upscale),
+                                          ("--svg", a.svg), ("--layers", a.layers is not None), ("--video", a.video))
+                  if used]
+        if extras:
+            errors.append(f"{', '.join(extras)} cannot be combined with --batch (not checked in batch jobs yet); "
+                          "run without --batch.")
+        if model["sizes"].get(a.size, {}).get("batch") is None and not custom:
             errors.append(f"No batch price is published or verified for model {a.model} at {a.size}, "
                           "so --batch is disabled for it.")
     if a.no_store and a.follow_up:
@@ -251,9 +355,110 @@ def check(a, model):
     return errors
 
 
+def task_problems(a, task):
+    """Rules of --upscale, --svg and --layers (Google's documented limits, checked before a paid call)."""
+    errors = []
+    if task == "upscale":
+        if a.size not in UPSCALE_SIZES:
+            errors.append(f"--upscale goes to 2K, 4K or 8K (-s), not {a.size}.")
+        if a.image and a.follow_up:
+            errors.append("--upscale takes either -i images or --follow-up (the images of that result), not both.")
+        if not a.image and not a.follow_up:
+            errors.append("--upscale needs the images to upscale: -i (1 to 14) or --follow-up.")
+        if a.aspect:
+            errors.append("--upscale keeps each image's aspect ratio; drop -a.")
+        if a.search or a.thinking:
+            errors.append("--upscale supports neither --search nor -t (Google ignores thinking for it).")
+        for path in a.image:
+            info = nb_shared.image_info(path) if Path(path).is_file() else None
+            if not info:
+                continue
+            width, height = nb_shared.displayed_size(info)
+            if a.size == "8K" and nb_shared.patches(width, height) <= UPSCALE_8K_MIN_PATCHES \
+                    and max(width, height) < 4096:
+                errors.append(f"{path} is {width}x{height}; 8K upscaling needs a 2K input. Upscale it to 2K "
+                              "first (--upscale -s 2K), then that result to 8K.")
+            if width * height > 8192 * 8192 or min(width, height) < 16:
+                errors.append(f"{path} is {width}x{height}; upscaling takes 16 px to 8192x8192 px inputs.")
+    elif task == "svg":
+        if a.follow_up:
+            errors.append("--svg works in a single turn only; pass an earlier image with -i instead of --follow-up.")
+        if a.search:
+            errors.append("--svg cannot use --search (Google allows no tools with it).")
+        if a.background:
+            errors.append("--svg chooses its own layers; drop --background.")
+    elif task == "layers":
+        if a.layers and a.layers not in LAYER_COUNTS:
+            errors.append(f"--layers takes 3 to 6 layers (the background counts), not {a.layers}.")
+        if len(a.image) + bool(a.follow_up) != 1:
+            errors.append("--layers decomposes one image: give exactly one -i, or --follow-up.")
+        if a.format == "jpeg":
+            errors.append("--layers returns PNG layers with transparency; drop --format jpeg.")
+        if a.background == "transparent":
+            errors.append("--layers needs the background layer opaque; drop --background transparent "
+                          "(Google's advice, otherwise every layer comes back transparent).")
+        if a.search:
+            errors.append("--layers cannot be combined with --search.")
+    return errors
+
+
+def mask_problems(a):
+    """A hard mask needs a base image (the first -i): a lossless PNG mask of exactly its size."""
+    errors = []
+    if a.follow_up:
+        errors.append("--mask edits the first -i image; it cannot continue a --follow-up.")
+    if not a.image:
+        return errors + ["--mask needs the image to edit as the first -i (more -i images are references)."]
+    if not Path(a.mask).is_file():
+        return errors + [f"Mask not found: {a.mask}"]
+    mask, base = nb_shared.image_info(a.mask), nb_shared.image_info(a.image[0])
+    if not mask or mask["format"] != "png":
+        errors.append(f"The mask {a.mask} must be a PNG (Google rejects lossy masks); make one with "
+                      "scripts/finish.py IMAGE --mask-area X,Y,W,H.")
+        return errors
+    if not base:
+        return errors  # an unusual format: the API checks it
+    width, height = nb_shared.displayed_size(base)
+    if (mask["width"], mask["height"]) != (width, height):
+        errors.append(f"The mask is {mask['width']}x{mask['height']} but {a.image[0]} is {width}x{height}; they must "
+                      "match exactly (make the mask with finish.py --mask-area from this image).")
+    if base["alpha"]:
+        errors.append(f"{a.image[0]} has transparency; a masked edit needs an opaque image (flatten it with "
+                      "finish.py --format jpeg).")
+    if width * height < MASK_MIN_PIXELS:
+        errors.append(f"{a.image[0]} is {width}x{height}; a masked edit needs at least 512x512.")
+    if nb_shared.patches(width, height) > MASK_MAX_PATCHES:
+        errors.append(f"{a.image[0]} is {width}x{height}, larger than 2K; Google takes masked edits up to 2K. Scale it "
+                      "down (finish.py IMAGE --size 2048x), make the mask from that copy, and upscale the result "
+                      "afterwards with --upscale.")
+    return errors
+
+
+def video_problems(a):
+    if YOUTUBE.match(a.video):
+        return []
+    path = Path(a.video)
+    if not path.is_file():
+        return [f"Video not found: {a.video} (give a local file or a public YouTube link)."]
+    if path.suffix.lower() not in VIDEO_MIME:
+        return [f"Unknown video type {path.suffix}; use one of {', '.join(VIDEO_MIME)}."]
+    return []
+
+
+def images_per_call(a):
+    """The most images one call can return and bill: every layer, every upscaled input, else one."""
+    if a.layers is not None:
+        return a.layers or MAX_LAYER_IMAGES
+    if a.upscale:
+        return max(len(a.image), 1)  # with --follow-up: the previous result, usually one image
+    if a.svg:
+        return 2  # billed as two images, the SVG and its PNG preview (live check, 9 Dec 2026)
+    return 1
+
+
 def estimate_usd(a, model):
-    price = model["sizes"][a.size]
-    return (price["batch"] if a.batch else price["price"]) * a.count
+    price = model["sizes"][price_tier(a)]
+    return (price["batch"] if a.batch else price["price"]) * a.count * images_per_call(a)
 
 
 def needed_limit(usd):
@@ -314,7 +519,8 @@ def slugify(text):
 
 def save_image(data, mime, label, out_dir, index):
     """Write one image as <timestamp>-<slug of label>-<n>.<ext>, never over an existing file."""
-    ext = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}.get(mime or "", ".png")
+    ext = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
+           "image/svg+xml": ".svg"}.get(mime or "", ".png")
     stem = f"{datetime.now():%Y%m%d-%H%M%S}-{slugify(label)}-{index + 1}"
     path = out_dir / f"{stem}{ext}"
     extra = 1
@@ -335,12 +541,18 @@ def prepare_out_dir(out_dir, is_default):
 
 
 def save_sidecar(path, a, interaction_id=None, previous_id=None, suggestions=None, seconds=None, cost=None,
-                 batch_job=None):
-    """Save the prompt and options next to the image so variants can be compared and repeated."""
+                 batch_job=None, part=None):
+    """Save the prompt and options next to the image so variants can be compared and repeated.
+
+    `part` is (n, total) when one call returned several images (layers, upscaled inputs, an SVG with its
+    preview); `cost` is then this image's share of the call, so the shares add up to what was billed."""
     meta = {"model": a.model, "size": a.size, "aspect": a.aspect, "thinking": a.thinking, "search": a.search,
-            "inputs": list(a.image), "follows": previous_id, "id": interaction_id, "batch_job": batch_job,
-            "brand": getattr(a, "brand_path", None), "seconds": seconds, "cost": cost}
-    path.with_suffix(".txt").write_text(nb_shared.format_sidecar(meta, a.prompt, suggestions), encoding="utf-8")
+            "task": task_of(a), "background": getattr(a, "background", None), "mask": getattr(a, "mask", None),
+            "video": getattr(a, "video", None), "inputs": list(a.image), "follows": previous_id,
+            "id": interaction_id, "batch_job": batch_job, "brand": getattr(a, "brand_path", None),
+            "seconds": seconds, "cost": cost, "part": part}
+    path.with_suffix(".txt").write_text(nb_shared.format_sidecar(meta, a.prompt or "(upscale: no prompt)", suggestions),
+                                        encoding="utf-8")
 
 
 def sidecar_interaction_id(image_path):
@@ -378,6 +590,35 @@ def load_images(paths):
     return [(base64.b64encode(Path(p).read_bytes()).decode(), input_mime(p)) for p in paths]
 
 
+def image_block(data, mime, reference_type=None):
+    block = {"type": "image", "data": data, "mime_type": mime}
+    if reference_type:  # hard-mask edits: the edited image is "base_image", the binary PNG "mask"
+        block["annotations"] = [{"type": "image_metadata", "reference_type": reference_type}]
+    return block
+
+
+def video_block(video):
+    """A video input: a public YouTube link by reference, a local file inline."""
+    if YOUTUBE.match(video):
+        return {"type": "video", "uri": video, "mime_type": "video/mp4"}
+    path = Path(video)
+    return {"type": "video", "data": base64.b64encode(path.read_bytes()).decode(),
+            "mime_type": VIDEO_MIME[path.suffix.lower()]}
+
+
+def matching_aspect(path):
+    """The supported aspect ratio of an image within 1 %, or None (used to keep layers registered)."""
+    info = nb_shared.image_info(path)
+    if not info:
+        return None
+    width, height = nb_shared.displayed_size(info)
+    for ratio in ASPECT_RATIOS:
+        w, h = (int(x) for x in ratio.split(":"))
+        if abs(width / height - w / h) <= 0.01 * w / h:
+            return ratio
+    return None
+
+
 def find_key(obj, key):
     """All values stored under `key` anywhere in a nested dict/list structure."""
     found = []
@@ -394,24 +635,56 @@ def find_key(obj, key):
 
 # ---------- Interactions API (regular generation) ----------
 
-def interact(client, a, model, images, previous_id):
-    content = [{"type": "text", "text": a.prompt}]
-    content += [{"type": "image", "data": data, "mime_type": mime} for data, mime in images]
-    response_format = {"type": "image", "image_size": a.size}
+def request_params(a, model, images, previous_id):
+    """The keyword arguments of client.interactions.create for this run."""
+    content = [{"type": "text", "text": a.prompt}] if a.prompt and not a.upscale else []
+    for i, (data, mime) in enumerate(images):
+        content.append(image_block(data, mime, "base_image" if a.mask and i == 0 else None))
+    if a.mask:
+        content.append(image_block(base64.b64encode(Path(a.mask).read_bytes()).decode(), "image/png", "mask"))
+    if a.video:
+        content.append(video_block(a.video))
+    response_format = {"type": "image"}
+    image_config = {}
+    if custom_size(a.size):
+        image_config["image_size"] = a.size  # exact pixels go into image_config, without an aspect ratio
+    else:
+        response_format["image_size"] = a.size
     if a.aspect:  # without it, edits keep the input photo's shape and the model picks the shape of new images
         response_format["aspect_ratio"] = a.aspect
     if a.format:
         response_format["mime_type"] = IMAGE_FORMATS[a.format]
-    params = {"model": model["id"], "input": content, "response_format": response_format}
+    elif a.layers is not None:
+        response_format["mime_type"] = "image/png"  # otherwise the background layer comes back as JPEG
+    if a.background:
+        response_format["background"] = a.background
+    if a.upscale:
+        image_config["task"] = "upscale"
+    elif a.svg:
+        image_config["task"] = "svg_layering"
+    params = {"model": model["id"], "response_format": response_format}
+    if content:
+        params["input"] = content
+    generation_config = {}
     if a.thinking:
-        params["generation_config"] = {"thinking_level": a.thinking}
+        generation_config["thinking_level"] = a.thinking
+    if image_config:
+        generation_config["image_config"] = image_config
+    if generation_config:
+        params["generation_config"] = generation_config
+    if a.svg:
+        params["response_modalities"] = ["text", "image"]  # the SVG and its PNG preview, as Google's example asks
     if a.search:
         params["tools"] = [{"type": "google_search", "search_types": ["web_search", "image_search"]}]
     if previous_id:
         params["previous_interaction_id"] = previous_id
     if a.no_store:
         params["store"] = False
-    return client.interactions.create(**params)
+    return params
+
+
+def interact(client, a, model, images, previous_id):
+    return client.interactions.create(**request_params(a, model, images, previous_id), timeout=TIMEOUT_SECONDS)
 
 
 def images_from_interaction(response):
@@ -749,8 +1022,9 @@ def build_parser():
     ap = argparse.ArgumentParser(description="Generate and edit images with Nano Banana (Gemini API).")
     ap.add_argument("prompt", nargs="?", help="image description or requested edit (English works best)")
     ap.add_argument("--prompt-file", help="read the prompt from a file (avoids shell quoting problems)")
-    ap.add_argument("-m", "--model", choices=MODELS, help="2.1 (default), 2, pro, lite")
-    ap.add_argument("-s", "--size", help="512, 1K, 2K, 4K (depends on the model), default 1K")
+    ap.add_argument("-m", "--model", choices=MODELS, help="3 (default), 2.1, 2, pro, lite")
+    ap.add_argument("-s", "--size", help="512, 1K, 2K, 4K, 8K (depends on the model), default 1K; on model 3 also "
+                                         "an exact size such as 1920x1080 (0.26-4.2 megapixels, billed as 1K or 2K)")
     ap.add_argument("-a", "--aspect", choices=ASPECT_RATIOS,
                     help="aspect ratio; without it edits keep the input shape and the model picks one for new "
                          "images (16:9 in tests)")
@@ -758,7 +1032,24 @@ def build_parser():
                     help=f"ignore the project's {nb_shared.BRAND_FILE} (brand kit) for this run")
     ap.add_argument("-i", "--image", action="append", default=[], help="input image (repeatable, max 14)")
     ap.add_argument("-t", "--thinking", choices=["minimal", "medium", "high"],
-                    help="thinking level (2.1: minimal/medium/high, 2 and lite: minimal/high)")
+                    help="thinking level (3 and 2.1: minimal/medium/high, default medium; 2 and lite: minimal/high)")
+    ap.add_argument("--background", choices=BACKGROUNDS,
+                    help="model 3: transparent = PNG with a real alpha channel, opaque, or auto (the model decides "
+                         "from the prompt and the input)")
+    ap.add_argument("--mask", metavar="MASK.png",
+                    help="model 3: edit only the white area of this binary PNG mask in the first -i image (same "
+                         "pixel size, at most 2K); make one with finish.py --mask-area")
+    ap.add_argument("--upscale", action="store_true",
+                    help="model 3: upscale the -i images (1-14) or the --follow-up result to -s 2K (default), 4K or "
+                         "8K; no prompt. 8K needs a 2K input")
+    ap.add_argument("--layers", nargs="?", type=int, const=0, metavar="N",
+                    help="model 3: decompose one image (-i or --follow-up) into 3-6 PNG layers, the inpainted "
+                         "background first; N fixes the count. Without a prompt a standard one is used")
+    ap.add_argument("--svg", action="store_true",
+                    help="model 3: a layered SVG with editable text, plus a flattened PNG preview (single turn)")
+    ap.add_argument("--video", metavar="FILE|URL",
+                    help="a video file or public YouTube link as input (models 3, 2.1, 2, lite), e.g. for a "
+                         "thumbnail or a poster of the video")
     ap.add_argument("--search", action="store_true", help="Google Search grounding incl. image search (not lite)")
     ap.add_argument("--follow-up", nargs="?", const="last", metavar="IMAGE|ID",
                     help="edit a previous result with this prompt; the model remembers the image. Without a "
@@ -769,8 +1060,8 @@ def build_parser():
                     help=f"output folder (default {DEFAULT_OUT}, which gets a .gitignore that ignores it)")
     ap.add_argument("--name", help="file-name stem for the images (default: the start of the prompt)")
     ap.add_argument("--format", choices=IMAGE_FORMATS,
-                    help="output file format; models 2.1, 2 and lite return only jpeg (their default), so png "
-                         "is refused there; convert with finish.py instead")
+                    help="output file format; model 3 returns jpeg or png (jpeg by default, png with transparency); "
+                         "models 2.1, 2 and lite return only jpeg, so png is refused there")
     ap.add_argument("--no-store", action="store_true",
                     help="ask Google not to store the interaction (disables --follow-up on this result)")
     ap.add_argument("--delete", metavar="IMAGE|ID",
@@ -824,6 +1115,7 @@ def main(argv=None):
     if a.model not in MODELS:
         sys.exit(f"Unknown model {a.model!r} (from the brand kit). Options: {', '.join(MODELS)}.")
     model = MODELS[a.model]
+    prepare_layers(a)
     errors = check(a, model)
     if errors:
         sys.exit("\n".join(errors))
@@ -836,11 +1128,16 @@ def main(argv=None):
     usd = estimate_usd(a, model)
     print(f"Model: {model['name']} ({model['id']}), {a.size}, aspect {a.aspect or 'auto'}, "
           f"{a.count}x {'batch' if a.batch else 'standard'}"
-          + (f", thinking {a.thinking}" if a.thinking else "") + (", with search" if a.search else ""))
-    print(f"Estimated cost: {money(usd, fx, a.currency)}, image output only; "
+          + (f", thinking {a.thinking}" if a.thinking else "") + (", with search" if a.search else "")
+          + (f", {task_of(a)}" if task_of(a) else "") + (f", background {a.background}" if a.background else "")
+          + (f", mask {a.mask}" if a.mask else "") + (f", video {a.video}" if a.video else ""))
+    print(f"Estimated cost: {money(usd, fx, a.currency)}, {estimate_basis(a)}; "
           "thinking and input tokens come on top (see the real cost after the call)")
     if a.search:
         print(f"Search grounding is billed separately: {CATALOG['search_pricing']}")
+    if a.video:
+        print("The video is billed as input tokens (a 90-second video took 6,330 tokens, under 1 US cent, on "
+              "model 3); the real cost after the call includes it.")
     over_limit = cost_guard(usd, a.max_cost)
     spent_today = nb_shared.spending(nb_shared.read_ledger())["today"] if a.daily_limit is not None else 0.0
     over_daily = daily_guard(usd, spent_today, a.daily_limit)
@@ -867,6 +1164,30 @@ def main(argv=None):
     if a.batch:
         finish_run(run_batch(client, a, model, images, out_dir, usd, fx), fx, a.currency)
     finish_run(run_interactions(client, a, model, images, previous_id, out_dir, fx, usd), fx, a.currency)
+
+
+def prepare_layers(a):
+    """--layers without a prompt gets Google's recommended wording, and the input's own aspect ratio when it is
+    one of the supported ones, so the layers stay registered to the original."""
+    if a.layers is None:
+        return
+    if not a.prompt:
+        a.prompt = LAYERS_PROMPT.format(count=a.layers or "3 to 6")
+    if not a.aspect and len(a.image) == 1:
+        a.aspect = matching_aspect(a.image[0])
+
+
+def estimate_basis(a):
+    """What the estimate counts, in words."""
+    tier = price_tier(a)
+    basis = "image output only" if tier == a.size else f"image output only, billed at the {tier} price"
+    if a.layers is not None:
+        return f"{basis}, for up to {images_per_call(a)} layers per call (each layer is billed as an image)"
+    if a.upscale:
+        return f"{basis}, one upscaled image per input (a small input may bill at a lower tier)"
+    if a.svg:
+        return f"{basis}, for the SVG and its preview (billed as two images; the SVG code adds text tokens)"
+    return basis
 
 
 def find_brand(start=None):
@@ -901,7 +1222,10 @@ def finish_run(code, fx, currency):
 def make_client():
     from google import genai  # imported here so --estimate and the tests work without google-genai
 
-    return genai.Client(api_key=api_key())
+    # v1beta carries model 3's new fields (background, masks, upscale, SVG); the long timeout covers layers, SVG,
+    # 4K/8K and upscaling, which Google says can take several minutes.
+    return genai.Client(api_key=api_key(),
+                        http_options={"api_version": "v1beta", "timeout": TIMEOUT_SECONDS * 1000})
 
 
 def delete_interaction(client, interaction_id, ref, out_dir):
@@ -1015,11 +1339,16 @@ def run_interactions(client, a, model, images, previous_id, out_dir, fx, estimat
         suggestions = suggestions_from_interaction(response) if a.search else None
         _, costs = response_cost(response, model)
         call_usd = sum(costs.values()) if costs else None
-        for data, mime in results:
-            path = save_image(data, mime, a.name or a.prompt, out_dir, len(saved))
-            save_sidecar(path, a, response.id, previous_id, suggestions, seconds, call_usd)
+        share = call_usd / len(results) if call_usd is not None and results else call_usd
+        for n, (data, mime) in enumerate(results, 1):
+            path = save_image(data, mime, a.name or a.prompt or "upscaled", out_dir, len(saved))
+            part = (n, len(results)) if len(results) > 1 else None
+            save_sidecar(path, a, response.id, previous_id, suggestions, seconds, share, part=part)
             saved.append(path)
-            print(f"Saved: {path}")
+            print(f"Saved: {path}" + (f" ({describe_part(a, n, len(results), mime)})" if part else ""))
+        if len(results) > 1:
+            print(f"{label}: one call returned {len(results)} images; each one is billed, and each sidecar records "
+                  "its share of the call's cost.")
         if not results:
             reason = response.errors or response.output_text or response.status
             print(f"{label}: the model returned no image ({reason}).", file=sys.stderr)
@@ -1038,11 +1367,24 @@ def run_interactions(client, a, model, images, previous_id, out_dir, fx, estimat
     if a.count > 1:
         print(f"Total for this run: {money(total_usd, fx, a.currency)} (estimate was {estimate:.4f} USD "
               "for the images alone)")
-    if len(saved) > 1:
+    raster = [p for p in saved if p.suffix.lower() != ".svg"]
+    if len(raster) > 1:
         finish = HERE / "finish.py"
-        paths = " ".join(f'"{p}"' for p in saved)
-        print(f"Compare the variants in one numbered contact sheet:\n  uv run --script \"{finish}\" --grid {paths}")
+        paths = " ".join(f'"{p}"' for p in raster)
+        what = "the layers" if a.layers is not None else "the variants"
+        print(f"Compare {what} in one numbered contact sheet:\n  uv run --script \"{finish}\" --grid {paths}")
     return summarize(saved, problems, a.count, a.count - attempted, interrupted)
+
+
+def describe_part(a, n, total, mime):
+    """What one of several images of a call is: a layer, an upscaled input, the SVG or its preview."""
+    if a.layers is not None:
+        return "background layer" if n == 1 else f"layer {n - 1} of {total - 1} in front of the background"
+    if a.svg:
+        return "layered SVG" if mime == "image/svg+xml" else "flattened preview"
+    if a.upscale and a.image and total == len(a.image):
+        return f"upscaled {a.image[n - 1]}"
+    return f"image {n} of {total}"
 
 
 def summarize(saved, problems, wanted, skipped, interrupted=False):
