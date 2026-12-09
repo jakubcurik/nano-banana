@@ -57,6 +57,8 @@ nano-banana는 Claude Code를 비롯한 코딩 에이전트가 Google의 Nano Ba
 
 버전 2에는 이미지가 여러 장 필요한 프로젝트에 쓸 기능이 더해졌습니다. 모든 이미지를 하나의 스타일로 유지하는 브랜드 키트, 어떤 프롬프트로 만들었는지 기억하는 완성 에셋, 명령 하나로 만드는 파비콘과 앱 아이콘, 변형을 비교하기 위한 번호 붙은 밀착 인화지(contact sheet), 그리고 생성한 모든 이미지를 모아 보는 HTML 갤러리입니다.
 
+버전 2.1에서는 Nano Banana 3가 기본 모델이 되었고, 이 모델이 새로 가져온 기능을 모두 지원합니다. 진짜 투명 PNG, 마스크로 범위를 제한한 편집, 2K·4K·8K 업스케일, 이미지를 레이어로 분리하기, 텍스트를 편집할 수 있는 레이어 SVG, 1920x1080 같은 정확한 픽셀 크기, 동영상 입력입니다. 모든 기능은 출시 전에 실제로 호출해 확인했고, 이미지를 여러 장 돌려주는 호출(레이어 분리, 입력 여러 장의 업스케일)은 돌려받은 이미지 전부를 기준으로 가격을 계산합니다.
+
 <sub>비공식 프로젝트입니다. Google과 제휴 관계가 아니며 Google의 승인을 받지 않았습니다. "Nano Banana"와 "Gemini"는 Google이 자사의 이미지 모델과 API에 붙인 이름입니다.</sub>
 
 ## 실행 모습
@@ -125,7 +127,7 @@ npx skills add jakubcurik/nano-banana
 
 다음도 필요합니다.
 
-- [`uv`](https://docs.astral.sh/uv/): `google-genai`와 Python 3.11+를 알아서 가져옵니다. uv가 없으면 Python 3.11+를 설치하고 `pip install "google-genai>=3.6,<4"`를 실행하세요.
+- [`uv`](https://docs.astral.sh/uv/): `google-genai`와 Python 3.11+를 알아서 가져옵니다. uv가 없으면 Python 3.11+를 설치하고 `pip install "google-genai>=3.8,<4"`를 실행하세요.
 - [Google AI Studio](https://aistudio.google.com/apikey)에서 발급받은 Gemini API 키(결제 활성화 필요). 이미지 모델에는 무료 등급이 없습니다.
 
 키는 환경 변수로 스크립트에 전달하거나, 저장소 밖에 한 번만 저장해 두세요.
@@ -155,6 +157,13 @@ uv run --script $S "A banner with the text \"Open daily\"" --batch -n 4 --curren
 uv run --script $S --batch-result
 uv run --script $S "Same scene at dusk. Keep everything else the same." --follow-up .cache/nano-banana/20261128-101500-a-flat-illustration-2.jpg
 uv run --script $S "A logo for a bakery" -a 1:1 -n 4 --daily-limit 2
+uv run --script $S "A flat banana icon, isolated on a transparent background" -a 1:1 --background transparent
+uv run --script $S "A hero background with space for a headline on the left" -s 1920x1080
+uv run --script $S "Replace the croissant with a blueberry muffin" -i photo.jpg --mask photo-mask.png
+uv run --script $S --upscale -i photo.jpg -s 4K
+uv run --script $S --layers -i poster.png
+uv run --script $S "A poster for a coffee roastery called BEAN THERE" -a 3:4 --svg
+uv run --script $S "A thumbnail for this video" --video https://www.youtube.com/watch?v=... -a 16:9
 
 F=skills/nano-banana/scripts/finish.py
 uv run --script $F .cache/nano-banana/*-a-logo-for-a-bakery-*.jpg --grid
@@ -162,6 +171,7 @@ uv run --script $F .cache/nano-banana/hero.jpg --size 1920x1080 --format webp -o
 uv run --script $F .cache/nano-banana/hero.jpg --preset og
 uv run --script $F .cache/nano-banana/logo.jpg --transparent --preset icons -o public/
 uv run --script $F photo.jpg --mark 820,310,240,180
+uv run --script $F photo.jpg --mask-area 420,530,560,350
 
 uv run --script skills/nano-banana/scripts/gallery.py --open
 ```
@@ -175,21 +185,27 @@ uv run --script skills/nano-banana/scripts/gallery.py --open
 
 | 옵션 | 의미 |
 |---|---|
-| `-m 2.1 / 2 / pro / lite` | 모델, 기본값은 `2.1` 또는 브랜드 키트의 설정 |
-| `-s 512 / 1K / 2K / 4K` | 해상도, 기본값은 `1K` 또는 브랜드 키트의 설정 (512는 모델 `2`에서만 가능) |
-| `-a 16:9` | 화면 비율: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9. 2.1과 2에서는 1:4, 4:1, 1:8, 8:1도 가능 |
+| `-m 3 / 2.1 / 2 / pro / lite` | 모델, 기본값은 `3` 또는 브랜드 키트의 설정 |
+| `-s 1K / 2K / 4K / 8K` | 해상도, 기본값은 `1K` 또는 브랜드 키트의 설정 (8K는 모델 `3`에서만, 512는 모델 `2`에서만 가능). 모델 `3`에서는 `1920x1080` 같은 정확한 크기도 가능 |
+| `-a 16:9` | 화면 비율: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9. 3, 2.1, 2에서는 1:4, 4:1, 1:8, 8:1도 가능 |
 | `-i photo.jpg` | 편집 대상 또는 참고용 입력 이미지, 여러 번 지정 가능, 최대 14장 |
 | `-t minimal / medium / high` | 사고(thinking) 수준, 모델에 따라 다름 |
+| `--background transparent / opaque / auto` | 모델 3: 진짜 알파 채널이 있는 PNG, 또는 배경 강제 |
+| `--mask mask.png` | 모델 3: 첫 번째 `-i` 이미지에서 흑백 PNG 마스크의 흰 영역만 변경 |
+| `--upscale` | 모델 3: `-i` 이미지나 `--follow-up` 결과를 내용은 그대로 둔 채 2K, 4K 또는 8K로 업스케일 |
+| `--layers [N]` | 모델 3: 이미지 한 장을 PNG 레이어 3-6개로 분리, 빈 곳을 채운 배경이 첫 번째 |
+| `--svg` | 모델 3: 텍스트를 편집할 수 있는 레이어 SVG와 PNG 미리보기 |
+| `--video FILE or URL` | 동영상 파일이나 YouTube 링크를 입력으로 사용 (모델 3, 2.1, 2, lite) |
 | `--search` | 이미지 검색을 포함한 Google Search 그라운딩 (`lite`에서는 사용 불가) |
 | `--follow-up [IMAGE or ID]` | 마지막 결과, 고른 이미지(ID는 해당 `.txt`에 있음) 또는 지정한 인터랙션에서 이어서 진행 |
-| `-n 4` | 이미지 수, 이미지마다 따로 과금 |
+| `-n 4` | 호출 횟수, 호출마다 따로 과금 |
 | `-o folder` | 출력 폴더 |
 | `--name hero` | 프롬프트 앞부분 대신 쓸 파일 이름 |
-| `--format png / jpeg` | 출력 파일 형식. 2.1, 2, lite는 JPEG만 반환하므로 `png`는 거부됨 |
+| `--format png / jpeg` | 출력 파일 형식. 모델 3은 둘 다 반환하지만, 2.1, 2, lite는 JPEG만 반환하므로 여기서는 `png`가 거부됨 |
 | `--prompt-file file` | 파일에서 프롬프트 읽기 |
 | `--no-store` | Google에 인터랙션을 저장하지 않도록 요청 (이 경우 해당 인터랙션에서는 후속 편집을 할 수 없음) |
 | `--delete IMAGE or ID` | Google에 저장된 인터랙션 삭제 |
-| `--batch` | 절반 가격, 최대 24시간 소요 (모델 2.1과 lite) |
+| `--batch` | 절반 가격, 최대 24시간 소요 (모델 3, 2.1, lite. 일반 생성과 편집만) |
 | `--wait 8` | 종료하기 전에 배치 작업을 기다릴 시간(분), `0`은 제출만 하고 종료 |
 | `--batch-result [JOB]` | 배치 작업 결과 받기, 기본값은 출력 폴더에 마지막으로 제출한 작업 |
 | `--estimate` | 예상 가격을 출력하고 종료 |
@@ -202,7 +218,7 @@ uv run --script skills/nano-banana/scripts/gallery.py --open
 
 `--currency`에는 체코 국립은행 일일 환율표에 있는 코드를 쓸 수 있습니다: AUD, BRL, CAD, CHF, CNY, CZK, DKK, EUR, GBP, HKD, HUF, IDR, ILS, INR, ISK, JPY, KRW, MXN, MYR, NOK, NZD, PHP, PLN, RON, SEK, SGD, THB, TRY, USD, XDR, ZAR. 네트워크에 연결되지 않으면 스크립트는 마지막으로 캐시한 환율표를 쓰거나, USD로만 표시합니다.
 
-`finish.py`는 `--size WxH`(채우도록 크기를 맞춘 뒤 잘라 내기, `--keep`으로 남길 부분 선택), `--format webp / avif / jpeg / png`, `--quality`, `--transparent [COLOR]`, `--preset icons / og`, `--background`(Apple 터치 아이콘과 JPEG의 배경 채우기), `--grid`(입력 여러 개), `--mark X,Y,W,H`, `--lock`을 지원합니다.
+`finish.py`는 `--size WxH`(채우도록 크기를 맞춘 뒤 잘라 내기, `--keep`으로 남길 부분 선택), `--format webp / avif / jpeg / png`, `--quality`, `--transparent [COLOR]`, `--preset icons / og`, `--background`(Apple 터치 아이콘과 JPEG의 배경 채우기), `--grid`(입력 여러 개. 투명 이미지는 체크무늬 위에 표시), `--mark X,Y,W,H`, `--mask-area X,Y,W,H`(`--mask`에 쓸 마스크), `--lock`을 지원합니다.
 
 `gallery.py [FOLDER] [-o page.html] [--open]`은 HTML 갤러리를 만듭니다. 기본값은 `.cache/nano-banana` 안의 `index.html`입니다.
 
@@ -233,27 +249,31 @@ uv run --script skills/nano-banana/scripts/gallery.py --open
 
 ## 모델과 가격
 
-2026년 11월 28일 기준, 이미지당 USD입니다. thinking 및 입력 토큰은 별도이며, 보통 이미지당 1센트 미만입니다.
+2026년 12월 9일 기준, 이미지당 USD입니다. thinking 및 입력 토큰은 별도이며, 보통 이미지당 1센트 미만입니다(레이어 분리와 SVG는 더 오래 생각하므로 조금 더 듭니다).
 
-| 모델 | 적합한 용도 | 1K | 2K | 4K |
-|---|---|---|---|---|
-| `2.1` (`gemini-nano-banana-2.1`) | 거의 모든 작업 | 0.034 | 0.050 | 0.113 |
-| `2` (`gemini-3.1-flash-image`) | 512 px. Google이 지원 중단 예정으로 표시했으며, 종료일은 아직 없음 | 0.067 | 0.101 | 0.151 |
-| `pro` (`gemini-3-pro-image`) | 가장 까다로운 프롬프트, 텍스트가 많은 이미지 | 0.134 | 0.134 | 0.240 |
-| `lite` (`gemini-3.1-flash-lite-image`) | 단순한 이미지를 많이 만들 때, 1K만 지원, 검색 없음 | 0.034 | n/a | n/a |
+| 모델 | 적합한 용도 | 1K | 2K | 4K | 8K |
+|---|---|---|---|---|---|
+| `3` (`gemini-nano-banana-3`) | 거의 모든 작업: 정밀한 편집, 투명 배경, 마스크, 레이어, SVG, 업스케일 | 0.034 | 0.050 | 0.113 | 0.340 |
+| `2.1` (`gemini-nano-banana-2.1`) | 이전 기본 모델, 스타일 변경 | 0.034 | 0.050 | 0.113 | n/a |
+| `2` (`gemini-3.1-flash-image`) | 512 px. Google이 지원 중단 예정으로 표시했으며, 종료일은 아직 없음 | 0.067 | 0.101 | 0.151 | n/a |
+| `pro` (`gemini-3-pro-image`) | 가장 까다로운 프롬프트, 사진 장면 속 텍스트 | 0.134 | 0.134 | 0.240 | n/a |
+| `lite` (`gemini-3.1-flash-lite-image`) | 단순한 이미지를 많이 만들 때, 1K만 지원, 검색 없음 | 0.034 | n/a | n/a | n/a |
 
-가격과 모델 데이터는 [`models.json`](../skills/nano-banana/scripts/models.json)에 있습니다. Google이 [가격표](https://ai.google.dev/gemini-api/docs/pricing)를 바꿀 때 스크립트가 가격을 읽는 파일은 이것 하나이며, 이 문서와 `SKILL.md`의 표가 이 파일과 어긋나면 테스트가 실패합니다. `--search`는 별도로 과금됩니다. 그라운딩 프롬프트 월 5,000건은 무료이고, 그 이후에는 검색 쿼리 1,000건당 14 USD입니다.
+레이어 분리는 레이어마다 이미지 한 장으로 과금되고(1K 레이어 5개는 thinking을 포함해 0.22 USD였습니다), `--svg`는 SVG와 미리보기를 이미지 두 장으로, `--upscale`은 입력 한 장마다 도달한 해상도 등급의 이미지 한 장으로 과금됩니다.
+
+가격과 모델 데이터는 [`models.json`](../skills/nano-banana/scripts/models.json)에 있습니다. Google이 [가격표](https://aistudio.google.com/docs/pricing)를 바꿀 때 스크립트가 가격을 읽는 파일은 이것 하나이며, 이 문서와 `SKILL.md`의 표가 이 파일과 어긋나면 테스트가 실패합니다. `--search`는 별도로 과금됩니다. 그라운딩 프롬프트 월 5,000건은 무료이고, 그 이후에는 검색 쿼리 1,000건당 14 USD입니다.
 
 ## 알아두면 좋은 점
 
 - Google은 후속 편집이 가능하도록 인터랙션을 저장합니다. 유료 프로젝트는 55일, 무료 등급은 1일입니다. 민감한 사진에는 `--no-store`를 사용하거나, 나중에 `--delete`로 삭제하세요.
-- 생성된 모든 이미지에는 눈에 보이지 않는 SynthID 워터마크가 들어갑니다.
+- 생성된 모든 이미지에는 눈에 보이지 않는 SynthID 워터마크와 C2PA 콘텐츠 자격 증명(Content Credentials)이 들어갑니다.
 - 모델은 세부 묘사를 지어냅니다. 이미지가 실제 종, 제품, 건물과 일치해야 하면 `-i`로 참고 사진 2-3장을 함께 주세요. 스킬의 워크플로도 이를 필수로 요구합니다.
 - 오류가 나면 스크립트가 다시 시도해도 안전한지 알려 줍니다. 거부된 요청(4xx, 예를 들어 잘못된 옵션, 없는 키, 할당량)은 과금되지 않았습니다. 서버 오류나 타임아웃은 과금되었을 수 있으므로, 스크립트는 스스로 재시도하지 않습니다.
-- 실제 테스트에서 모델 2.1의 1K 이미지 한 장은 11.1~20.5초가 걸렸습니다(호출 13회). 셸 호출이 시간 초과로 끊긴 에이전트는 이미 비용을 낸 이미지를 잃게 되므로, 스킬은 충분한 시간을 주거나 긴 작업은 백그라운드에서 실행하라고 안내합니다.
-- 모델은 투명한 이미지를 반환할 수 없습니다. 결과는 JPEG이고, 투명 배경을 요청하면 가짜 체크무늬를 그립니다. 단색 배경을 요청한 뒤 `finish.py --transparent`로 잘라 내세요. 단색 한 가지만 제거하므로 부드러운 그림자와 그라데이션은 남습니다.
+- 모델 3으로 한 실제 테스트에서 1K 이미지, 편집, 2K 업스케일은 11~14초, 8K 업스케일은 33초, SVG는 47초, 레이어 분리는 70초가 걸렸습니다. 셸 호출이 시간 초과로 끊긴 에이전트는 이미 비용을 낸 이미지를 잃게 되므로, 스킬은 충분한 시간을 주거나 긴 작업은 백그라운드에서 실행하라고 안내합니다. 스크립트 자체는 호출 하나를 최대 10분까지 기다립니다.
+- 모델 3은 `--background transparent`로 진짜 투명 이미지를 반환합니다. 모델 2.1, 2, lite는 그럴 수 없습니다. 결과는 JPEG이고, 투명 배경을 요청하면 가짜 체크무늬를 그립니다. 이 모델들에서는 단색 배경을 요청한 뒤 `finish.py --transparent`로 잘라 내세요. 단색 한 가지만 제거하므로 부드러운 그림자와 그라데이션은 남습니다.
+- 테스트에서 `--svg`로 만든 SVG는 글꼴을 Google Fonts에서 불러왔습니다. 웹사이트에 올리기 전에 글꼴을 직접 호스팅하세요.
 - `--search`로 만든 결과물을 공개하는 경우 Google은 검색 제안을 표시하도록 요구합니다. 스크립트는 이를 이미지 옆에 저장합니다.
-- 비슷한 것 여러 개 중 하나만 편집하려면 `finish.py --mark`로 모델이 겨냥할 상자를 그려 주세요. 2.1에서 테스트했을 때 모델은 상자를 항상 지우고 편집도 상자 안에서만 했지만, 한 번은 편집을 일부만 했고 한 번은 아무것도 하지 않았습니다. 결과를 확인하세요.
+- 모델 3에서 사진 속 한 가지만 편집하려면 `finish.py --mask-area`로 마스크를 만들어 `--mask`로 넘기세요. 테스트에서는 크루아상이 머핀으로 바뀌었고, 마스크 바깥에서 눈에 띄게 바뀐 픽셀은 1.45%뿐이었습니다. 다른 모델에서는 `finish.py --mark`로 모델이 겨냥할 상자를 그려 줄 수 있습니다. 2.1에서는 모델이 상자를 항상 지우고 편집도 상자 안에서만 했지만, 한 번은 편집을 일부만 했고 한 번은 아무것도 하지 않았습니다.
 
 <a id="faq"></a>
 

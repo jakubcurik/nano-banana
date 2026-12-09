@@ -1,6 +1,6 @@
 # Prompting guide for Nano Banana
 
-Based on Google's [image generation guide](https://ai.google.dev/gemini-api/docs/image-generation) (checked 28 Nov 2026). Sections 5 and 6 come from community sources and from my own experiments on 26 Oct 2026. Keep the templates in English: the models work best in English.
+Based on Google's [image generation guide](https://aistudio.google.com/docs/image-generation) (checked 9 Dec 2026). Sections 5 and 6 come from community sources and from my own experiments on 26 Oct 2026; section 7 from Google's Nano Banana 3 documentation, early hands-on reports and live checks on 9 Dec 2026. Keep the templates in English: the models work best in English.
 
 ## Contents
 
@@ -10,6 +10,7 @@ Based on Google's [image generation guide](https://ai.google.dev/gemini-api/docs
 4. Common mistakes
 5. JSON prompts
 6. Photorealism
+7. Model 3: precise edits, transparency, masks, layers, SVG, upscaling, perception maps
 
 ## 1. Principles
 
@@ -54,7 +55,7 @@ A [style] of [subject, with details] doing [activity]. The design features
 Create a [image type] for [brand/concept] with the text "[text]" in a [font style].
 The design should be [style], with a [color scheme]. No other text.
 ```
-For a lot of text or professional output use Pro.
+For a lot of text inside a photographed scene use Pro; for posters and infographics model 3 is usually enough (section 7).
 
 **Product photo**
 ```
@@ -70,7 +71,7 @@ A minimalist composition featuring a single [subject] positioned in the
 canvas, creating significant negative space for text. Soft, subtle lighting.
 ```
 
-**Comic and storyboard** (best with 2.1, 2 or Pro)
+**Comic and storyboard** (best with 3, 2.1, 2 or Pro)
 ```
 Make a [N] panel comic in a [style]. Put the character in a [type of scene].
 ```
@@ -82,9 +83,16 @@ Using the provided image of [character / the established style] as the reference
 create [new scene / next item]. Keep [face, proportions, colors, outline, rendering]
 exactly the same. [What is new in this image].
 ```
-Pass the best earlier image with `-i` every time. Google's guide advises including previously generated images in later prompts to keep a character consistent, and a reference image of the pose for complex poses. Limits: 2.1 and 2 keep up to 4 characters and 10 objects faithful, Pro 5 characters, 6 objects and 3 style references; 14 images in total.
+Pass the best earlier image with `-i` every time. Google's guide advises including previously generated images in later prompts to keep a character consistent, and a reference image of the pose for complex poses. Limits: 3, 2.1 and 2 keep up to 4 characters and 10 objects faithful, Pro 5 characters, 6 objects and 3 style references; 14 images in total.
 
-**Icon or logo to cut out** (for a transparent background with `finish.py --transparent`)
+**Icon, logo or sticker with a transparent background** (model 3, `--background transparent`)
+```
+A [style] icon of [subject] with crisp silhouette edges, centered with generous margin,
+isolated on a transparent background. [Zero outline / zero glow / zero drop shadow, if wanted.]
+```
+Describe only the subject. Do not mention a checkerboard (the model may paint one) or a white, black or solid background (it leaves fringes). For glass, smoke or a soft shadow, name the material and its alpha: "a crystal goblet, semi-transparent in the alpha channel".
+
+**Icon or logo to cut out on other models** (for `finish.py --transparent`)
 ```
 A [style] icon of [subject], centered with generous margin, on a plain, solid
 [light grey / white] background with no shadow, no gradient and no texture.
@@ -160,7 +168,9 @@ Describe the detail that must not change as precisely as you can.
 | "cinematic / studio lighting" for a real-life photo | One concrete light source with a direction. |
 | Concluding "format A is better" from one image | At least 3-4 images per variant (`-n`), otherwise you compare chance. |
 | Same prompt again in 4K or portrait, expecting the same image | A new generation gives a different image. Follow up on the finished one (`--follow-up` with `-s` / `-a`). |
-| "1200x630 pixels" or "transparent background" in the prompt | Generate the nearest aspect ratio on a flat background, then `finish.py --size 1200x630` / `--transparent`. Asked for transparency, the model paints a fake checkerboard into a JPEG. |
+| "1200x630 pixels" or "transparent background" in the prompt | On model 3: `-s 1200x630` and `--background transparent`. On other models: the nearest aspect ratio on a flat background, then `finish.py --size 1200x630` / `--transparent`; asked for transparency, they paint a fake checkerboard into a JPEG. |
+| Chaining many edits on a 4K image | Edit at 2K, put several changes in one prompt, upscale at the end with `--upscale`. Every edit redraws and re-upscales the whole frame, and grain builds up after 3-4 edits. |
+| "Upscale this to 4K" as a prompt, or the same prompt again with `-s 4K` | `--upscale -s 4K`: it keeps the image. A new generation gives a new image. |
 | A series where every image is prompted from text alone | Pass the best earlier image with `-i` as the reference for character or style. |
 
 ## 5. JSON prompts
@@ -200,3 +210,61 @@ Community practice ([artsmart](https://artsmart.ai/blog/ai-image-prompts-photore
 - The direction of light can flip (asked for from the left, came from the right). Check it and correct it with a follow-up.
 - Text written as a description of a real-life photo gave the most spontaneous result. JSON kept small details more precisely (straight hair, expression).
 - The same prompt sent again in 4K or portrait gave a different person every time. A follow-up (`--follow-up -a 16:9`) kept face, hair, clothes, room and light and only painted in the surroundings.
+
+## 7. Model 3: precise edits, transparency, masks, layers, SVG, upscaling, perception maps
+
+From Google's [image generation guide](https://aistudio.google.com/docs/image-generation) and [developer's guide](https://cloud.google.com/blog/topics/developers-practitioners/devs-guide-to-nano-banana-3), early hands-on reports (8-9 Dec 2026, mostly one image per test), and live checks with this skill on 9 Dec 2026.
+
+**Edit grammar.** Model 3 changes far fewer pixels outside the target than earlier models (independent tests measured 0.1-2.7% against 11-35%). It works best when the prompt starts with a verb, names the exact target and closes the rest:
+```
+[Verb: replace / remove / recolor / move] the [exact target, with its position if there are several]
+[to / with the change]. Keep everything else exactly the same.
+```
+Put several changes into one prompt rather than chaining edits: every edit redraws the frame, and testers saw grain after 3-4 chained edits at 4K. Edit at 2K and upscale at the end.
+
+**Text and color.** Quote the exact text and add "No other text anywhere." Give colors as hex codes and fonts by name per element ("the headline in Futura Bold, #1E6B4F"). Hex codes land well in flat graphics; in a lit photo scene the model keeps the shading, so the color comes out darker than the code. Use 2K for dense text; small text blurs at 1K. Latin headlines are reliable; text inside a photographed scene (signs, labels) is still better on Pro. Czech diacritics were not tested.
+
+**References.** Say what each input is for: "Image 1 is the person, image 2 is the jacket, image 3 is the background." Up to 10 object and 4 character references.
+
+**Thinking level.** `minimal` for fast, simple images and edits; the default `medium` for most; `high` for dense layouts, crowded segmentation and layer splits (the script sets `high` for `--layers` unless `-t` says otherwise).
+
+**Hard mask** (`--mask`, made with `finish.py --mask-area`):
+```
+[What to put or change inside the masked area], matching the [light, perspective and
+shadow direction] of the scene.
+```
+White is edited, black kept. The model may blend a few pixels along the edge for light and shadow, so include in the white area everything that should change, the shadow too. One mask and one base image per call; more `-i` images are references.
+
+**Soft marks** (no mask): draw arrows, circles or notes on a copy of the image (or a box with `finish.py --mark`) and refer to them in the prompt: "Remove the object circled in red, and remove the red marks." Edits blend more naturally than with a hard mask but may spill over.
+
+**Cutout** (`-i scene.jpg --background transparent`):
+```
+Segment and extract only the [object] onto a transparent background. [Keep the object at its
+original canvas position and scale / Center it as a standalone cutout]. Keep its lighting and
+edge detail; remove [the table, the shadow] and everything else.
+```
+In a live check (9 Dec 2026) a mug came out as a clean centered RGBA cutout in 11 s. Cutouts are redrawn, not copied pixel by pixel: testers saw slightly different details and a smaller size than the input. For a product shop, compare with the original.
+
+**Layers** (`--layers`): the default prompt asks for a background plus foreground layers. For a designed layout, name the groups yourself, which gives cleaner boundaries:
+```
+Decompose this image into 4 separate full-canvas registered layers, keeping every element at
+its exact original pixel coordinates and scale (do not re-center, enlarge, or crop any layer):
+(1) the clean, fully inpainted background with all foreground subjects and text removed,
+(2) [subject] isolated on a transparent background, (3) [object] ..., (4) the title lettering ...
+```
+The layers are raster PNGs, not vectors; for editable text ask for the text to be left out of the layers and set it in HTML, or use `--svg`.
+
+**Layered SVG** (`--svg`): describe a poster, cover or banner with its exact text and palette, as for any image with text. The result has live `<text>`, named groups and embedded raster layers. Check where its fonts come from before putting it on a website.
+
+**Upscale** (`--upscale`): no prompt; the model writes its own detail prompt (or reuses the one from the follow-up). 8K needs a 2K input. Upscaling a small input bills at the tier it actually reaches (a 512 px image asked for 4K becomes 2048 px and bills as 2K).
+
+**Perception maps** (`--format png`, one `-i` image):
+```
+Generate a monocular metric depth map of this image as a [grayscale / turbo colormap] image,
+[near = bright], pixel-aligned with the input.
+```
+Similar prompts give camera-space surface normals or an instance segmentation in flat colors. Use `high` thinking for crowded scenes. Keep the output PNG: JPEG compression changes the values.
+
+**Video input** (`--video`): say what to take from the video ("the key visual", "every search query shown") and what to make of it ("a bold YouTube thumbnail with the title 'NEW IMAGE MODEL'"). In a check the model also added small captions it saw in the video; "No other text." was not enough.
+
+**What testers still see go wrong:** real brand logos and extra people the prompt did not ask for (invent a brand name for mockups), counting (18 candles instead of 17), left and right swapped, over-smooth "waxy" skin in some portraits (disputed; describe one concrete light source and skin texture as in section 6), weaker style transfer than 2.1, and a soft 8K upscale at 100% zoom.

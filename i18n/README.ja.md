@@ -57,6 +57,8 @@ nano-banana は、Claude Code などのコーディングエージェントが G
 
 バージョン 2 では、複数の画像を使うプロジェクトに必要な機能が加わりました。すべての画像を1つのスタイルにそろえるブランドキット、元になったプロンプトを覚えている完成アセット、1つのコマンドで作れるファビコンとアプリアイコン、バリエーションを見比べるための番号付きコンタクトシート、生成した画像をすべてまとめた HTML ギャラリーです。
 
+バージョン 2.1 では Nano Banana 3 がデフォルトになり、このモデルで加わった機能にすべて対応しました。本物の透過 PNG、マスクで範囲を限った編集、2K・4K・8K へのアップスケール、画像のレイヤー分割、テキストを編集できるレイヤー付き SVG、1920x1080 のような正確なピクセルサイズ、動画の入力です。どの機能もリリース前に実機で確認しました。複数の画像が返ってくる呼び出し（レイヤー分割や、複数の入力のアップスケール）は、返ってきた画像すべての分で料金を計算します。
+
 <sub>非公式です。Google とは無関係で、Google による承認も受けていません。「Nano Banana」と「Gemini」は、Google が画像モデルと API につけている名称です。</sub>
 
 ## 動作例
@@ -125,7 +127,7 @@ npx skills add jakubcurik/nano-banana
 
 そのほかに必要なものは次のとおりです。
 
-- [`uv`](https://docs.astral.sh/uv/)。`google-genai` と Python 3.11 以上を自動で取得してくれます。使わない場合は、Python 3.11 以上を入れて `pip install "google-genai>=3.6,<4"` を実行してください。
+- [`uv`](https://docs.astral.sh/uv/)。`google-genai` と Python 3.11 以上を自動で取得してくれます。使わない場合は、Python 3.11 以上を入れて `pip install "google-genai>=3.8,<4"` を実行してください。
 - [Google AI Studio](https://aistudio.google.com/apikey) の Gemini API キー。課金を有効にしておく必要があります。画像モデルに無料枠はありません。
 
 キーは環境変数でスクリプトに渡すか、リポジトリの外に一度だけ保存します。
@@ -155,6 +157,13 @@ uv run --script $S "A banner with the text \"Open daily\"" --batch -n 4 --curren
 uv run --script $S --batch-result
 uv run --script $S "Same scene at dusk. Keep everything else the same." --follow-up .cache/nano-banana/20261128-101500-a-flat-illustration-2.jpg
 uv run --script $S "A logo for a bakery" -a 1:1 -n 4 --daily-limit 2
+uv run --script $S "A flat banana icon, isolated on a transparent background" -a 1:1 --background transparent
+uv run --script $S "A hero background with space for a headline on the left" -s 1920x1080
+uv run --script $S "Replace the croissant with a blueberry muffin" -i photo.jpg --mask photo-mask.png
+uv run --script $S --upscale -i photo.jpg -s 4K
+uv run --script $S --layers -i poster.png
+uv run --script $S "A poster for a coffee roastery called BEAN THERE" -a 3:4 --svg
+uv run --script $S "A thumbnail for this video" --video https://www.youtube.com/watch?v=... -a 16:9
 
 F=skills/nano-banana/scripts/finish.py
 uv run --script $F .cache/nano-banana/*-a-logo-for-a-bakery-*.jpg --grid
@@ -162,6 +171,7 @@ uv run --script $F .cache/nano-banana/hero.jpg --size 1920x1080 --format webp -o
 uv run --script $F .cache/nano-banana/hero.jpg --preset og
 uv run --script $F .cache/nano-banana/logo.jpg --transparent --preset icons -o public/
 uv run --script $F photo.jpg --mark 820,310,240,180
+uv run --script $F photo.jpg --mask-area 420,530,560,350
 
 uv run --script skills/nano-banana/scripts/gallery.py --open
 ```
@@ -175,21 +185,27 @@ uv run --script skills/nano-banana/scripts/gallery.py --open
 
 | オプション | 意味 |
 |---|---|
-| `-m 2.1 / 2 / pro / lite` | モデル。デフォルトは `2.1`、ブランドキットがあればその値 |
-| `-s 512 / 1K / 2K / 4K` | 解像度。デフォルトは `1K`、ブランドキットがあればその値（512 はモデル `2` のみ） |
-| `-a 16:9` | アスペクト比: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9。2.1 と 2 では 1:4, 4:1, 1:8, 8:1 も使えます |
+| `-m 3 / 2.1 / 2 / pro / lite` | モデル。デフォルトは `3`、ブランドキットがあればその値 |
+| `-s 1K / 2K / 4K / 8K` | 解像度。デフォルトは `1K`、ブランドキットがあればその値（8K はモデル `3` のみ、512 はモデル `2` のみ）。モデル `3` では `1920x1080` のような正確なサイズも指定できます |
+| `-a 16:9` | アスペクト比: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9。3、2.1、2 では 1:4, 4:1, 1:8, 8:1 も使えます |
 | `-i photo.jpg` | 編集用、または参考用の入力画像。複数指定でき、最大14枚 |
 | `-t minimal / medium / high` | thinking レベル。モデルによって異なります |
+| `--background transparent / opaque / auto` | モデル 3: 本物のアルファチャンネルを持つ PNG、または背景を強制する |
+| `--mask mask.png` | モデル 3: 最初の `-i` 画像のうち、2値の PNG マスクで白い部分だけを変える |
+| `--upscale` | モデル 3: `-i` の画像または `--follow-up` の結果を、内容を保ったまま 2K、4K、8K にアップスケールする |
+| `--layers [N]` | モデル 3: 1枚の画像を 3〜6 枚の PNG レイヤーに分割する。最初は穴を埋めた背景 |
+| `--svg` | モデル 3: テキストを編集できるレイヤー付き SVG と、プレビューの PNG |
+| `--video FILE or URL` | 動画ファイルまたは YouTube のリンクを入力にする（モデル 3、2.1、2、lite） |
 | `--search` | Google 検索によるグラウンディング（画像検索を含む）。`lite` では使えません |
 | `--follow-up [IMAGE or ID]` | 直前の結果、選んだ画像（ID はその `.txt` にあります）、または指定したインタラクションから続ける |
-| `-n 4` | 画像の枚数。1枚ごとに課金されます |
+| `-n 4` | 呼び出しの回数。1回ごとに課金されます |
 | `-o folder` | 出力フォルダ |
 | `--name hero` | プロンプトの冒頭の代わりに使うファイル名 |
-| `--format png / jpeg` | 出力ファイル形式。2.1、2、lite は JPEG しか返さないため、`png` は拒否されます |
+| `--format png / jpeg` | 出力ファイル形式。モデル 3 はどちらも返せますが、2.1、2、lite は JPEG しか返さないため、そこでは `png` は拒否されます |
 | `--prompt-file file` | ファイルからプロンプトを読み込む |
 | `--no-store` | インタラクションを保存しないよう Google に依頼する（そのインタラクションには続きの編集ができなくなります） |
 | `--delete IMAGE or ID` | Google に保存されたインタラクションを削除する |
-| `--batch` | 半額、最大24時間（モデル 2.1 と lite） |
+| `--batch` | 半額、最大24時間（モデル 3、2.1、lite。通常の生成と編集のみ） |
 | `--wait 8` | 終了する前にバッチジョブを待つ分数。`0` は送信だけして終了 |
 | `--batch-result [JOB]` | バッチジョブの結果を受け取る。デフォルトは出力フォルダに最後に送信したジョブ |
 | `--estimate` | 見積もり価格を表示して終了する |
@@ -202,7 +218,7 @@ uv run --script skills/nano-banana/scripts/gallery.py --open
 
 `--currency` に使えるのは、チェコ国立銀行の日次レート表にある通貨コードです: AUD, BRL, CAD, CHF, CNY, CZK, DKK, EUR, GBP, HKD, HUF, IDR, ILS, INR, ISK, JPY, KRW, MXN, MYR, NOK, NZD, PHP, PLN, RON, SEK, SGD, THB, TRY, USD, XDR, ZAR。ネットワークにつながらないときは、最後にキャッシュしたレート表を使うか、USD だけを表示します。
 
-`finish.py` は `--size WxH`（埋めるように拡大縮小して切り抜き、`--keep` で残す部分を選ぶ）、`--format webp / avif / jpeg / png`、`--quality`、`--transparent [COLOR]`、`--preset icons / og`、`--background`（Apple touch icon と JPEG の背景色）、`--grid`（複数の入力）、`--mark X,Y,W,H`、`--lock` に対応しています。
+`finish.py` は `--size WxH`（埋めるように拡大縮小して切り抜き、`--keep` で残す部分を選ぶ）、`--format webp / avif / jpeg / png`、`--quality`、`--transparent [COLOR]`、`--preset icons / og`、`--background`（Apple touch icon と JPEG の背景色）、`--grid`（複数の入力。透過画像は市松模様の上に表示）、`--mark X,Y,W,H`、`--mask-area X,Y,W,H`（`--mask` 用のマスク）、`--lock` に対応しています。
 
 `gallery.py [FOLDER] [-o page.html] [--open]` は HTML ギャラリーを書き出します。デフォルトの出力先は `.cache/nano-banana` の `index.html` です。
 
@@ -233,27 +249,31 @@ uv run --script skills/nano-banana/scripts/gallery.py --open
 
 ## モデルと料金
 
-2026年11月28日時点、1枚あたりの USD です。thinking と入力のトークンは別途かかりますが、通常は1枚あたり1セント未満です。
+2026年12月9日時点、1枚あたりの USD です。thinking と入力のトークンは別途かかりますが、通常は1枚あたり1セント未満です（レイヤー分割と SVG は thinking が長いので、もう少しかかります）。
 
-| モデル | 向いている用途 | 1K | 2K | 4K |
-|---|---|---|---|---|
-| `2.1` (`gemini-nano-banana-2.1`) | ほぼすべて | 0.034 | 0.050 | 0.113 |
-| `2` (`gemini-3.1-flash-image`) | 512 px。Google が非推奨にしているが、終了日は未定 | 0.067 | 0.101 | 0.151 |
-| `pro` (`gemini-3-pro-image`) | 難しいプロンプト、文字が多いもの | 0.134 | 0.134 | 0.240 |
-| `lite` (`gemini-3.1-flash-lite-image`) | 単純な画像を大量に。1K のみ、検索なし | 0.034 | n/a | n/a |
+| モデル | 向いている用途 | 1K | 2K | 4K | 8K |
+|---|---|---|---|---|---|
+| `3` (`gemini-nano-banana-3`) | ほぼすべて。精密な編集、透過、マスク、レイヤー、SVG、アップスケール | 0.034 | 0.050 | 0.113 | 0.340 |
+| `2.1` (`gemini-nano-banana-2.1`) | 以前のデフォルト。スタイルの変更 | 0.034 | 0.050 | 0.113 | n/a |
+| `2` (`gemini-3.1-flash-image`) | 512 px。Google が非推奨にしているが、終了日は未定 | 0.067 | 0.101 | 0.151 | n/a |
+| `pro` (`gemini-3-pro-image`) | 難しいプロンプト、写真のシーンの中の文字 | 0.134 | 0.134 | 0.240 | n/a |
+| `lite` (`gemini-3.1-flash-lite-image`) | 単純な画像を大量に。1K のみ、検索なし | 0.034 | n/a | n/a | n/a |
 
-料金とモデルのデータは [`models.json`](../skills/nano-banana/scripts/models.json) にあります。Google が[料金表](https://ai.google.dev/gemini-api/docs/pricing)を変えたとき、スクリプトが料金を読むのはこのファイルだけです。ここや `SKILL.md` の表と食い違うとテストが失敗します。`--search` は別途課金されます。グラウンディング付きのプロンプトは月5,000件まで無料で、それを超えると検索クエリ1,000件あたり14 USD です。
+レイヤー分割はレイヤー1枚ごとに画像1枚分が課金されます（1K で5レイヤーの場合、thinking 込みで 0.22 USD でした）。`--svg` は SVG とそのプレビューで画像2枚分、`--upscale` は入力1枚ごとに、到達したサイズの料金で画像1枚分です。
+
+料金とモデルのデータは [`models.json`](../skills/nano-banana/scripts/models.json) にあります。Google が[料金表](https://aistudio.google.com/docs/pricing)を変えたとき、スクリプトが料金を読むのはこのファイルだけです。ここや `SKILL.md` の表と食い違うとテストが失敗します。`--search` は別途課金されます。グラウンディング付きのプロンプトは月5,000件まで無料で、それを超えると検索クエリ1,000件あたり14 USD です。
 
 ## 知っておくと便利なこと
 
 - 続きの編集ができるように、Google はインタラクションを保存しています。保存期間は、有料プロジェクトで55日、無料枠で1日です。センシティブな写真には `--no-store` を使うか、後から `--delete` で削除してください。
-- 生成された画像にはすべて、目に見えない SynthID の透かしが入ります。
+- 生成された画像にはすべて、目に見えない SynthID の透かしと C2PA のコンテンツクレデンシャルが入ります。
 - モデルは細部を勝手に作り出します。実在の種、製品、建物に合わせた画像が必要なときは、`-i` で参考写真を2〜3枚渡してください。このスキルのワークフローでも、それを必須にしています。
 - エラーの後、スクリプトは再試行しても安全かどうかを表示します。拒否されたリクエスト（4xx。オプションの誤り、キーの不足、クォータなど）は課金されていません。サーバーエラーやタイムアウトは課金されている可能性があるため、スクリプトは自動で再試行しません。
-- 実機確認では、モデル 2.1 で 1K の画像1枚に 11.1〜20.5 秒かかりました（13回の呼び出し）。シェル呼び出しがタイムアウトしたエージェントは、支払い済みの画像を失います。そのためスキルは、十分な時間を確保するか、長いジョブはバックグラウンドで実行するよう指示します。
-- モデルは透過画像を返せません。出力は JPEG で、透過を頼むと偽の市松模様を描きます。無地の背景を指定し、`finish.py --transparent` で切り抜いてください。単色を1色だけ取り除くので、柔らかい影やグラデーションは残ります。
+- モデル 3 での実機確認では、1K の画像、編集、2K へのアップスケールはそれぞれ 11〜14 秒、8K へのアップスケールは 33 秒、SVG は 47 秒、レイヤー分割は 70 秒かかりました。シェル呼び出しがタイムアウトしたエージェントは、支払い済みの画像を失います。そのためスキルは、十分な時間を確保するか、長いジョブはバックグラウンドで実行するよう指示します。スクリプト自体は1回の呼び出しを最大10分待ちます。
+- モデル 3 は `--background transparent` で本物の透過画像を返します。モデル 2.1、2、lite は返せません。出力は JPEG で、透過を頼むと偽の市松模様を描きます。これらのモデルでは無地の背景を指定し、`finish.py --transparent` で切り抜いてください。単色を1色だけ取り除くので、柔らかい影やグラデーションは残ります。
+- テストでは、`--svg` で作った SVG はフォントを Google Fonts から読み込んでいました。Web サイトに載せる前に、フォントを自分のサーバーに置いてください。
 - `--search` で作った出力を公開する場合、Google は検索候補の表示を義務づけています。スクリプトは、それを画像の隣に保存します。
-- 似たものがいくつかあるうちの1つだけを編集したいときは、`finish.py --mark` でモデルが狙う場所に枠を描けます。2.1 でのテストでは、モデルは毎回枠を消して編集を枠の中に収めましたが、編集が一部だけだったことが1回、何も変わらなかったことが1回ありました。結果は必ず確認してください。
+- モデル 3 で写真の中の1か所だけを編集したいときは、`finish.py --mask-area` でマスクを作り、`--mask` で渡します。テストではクロワッサンがマフィンに変わり、マスクの外で目に見えて変わったピクセルは 1.45% だけでした。ほかのモデルでは、`finish.py --mark` でモデルが狙う場所に枠を描けます。2.1 では、モデルは毎回枠を消して編集を枠の中に収めましたが、編集が一部だけだったことが1回、何も変わらなかったことが1回ありました。
 
 <a id="faq"></a>
 

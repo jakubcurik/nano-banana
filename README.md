@@ -57,6 +57,8 @@ This skill prints the estimated price before each call and the real cost after i
 
 Version 2 adds what a project with more than one image needs: a brand kit that keeps every image in one style, finished assets that remember the prompt they came from, favicons and app icons in one command, numbered contact sheets for comparing variants, and an HTML gallery of everything generated.
 
+Version 2.1 makes Nano Banana 3 the default and supports everything it brought: transparent PNGs, edits limited to a mask, upscaling to 2K, 4K or 8K, splitting an image into layers, layered SVG with editable text, exact pixel sizes such as 1920x1080, and a video as input. Each of them was checked live before the release, and the script prices calls that return several images (a layer split, an upscale of several inputs) by every image they return.
+
 <sub>Unofficial. Not affiliated with or endorsed by Google. "Nano Banana" and "Gemini" are Google's names for its image models and API.</sub>
 
 ## See it work
@@ -121,7 +123,7 @@ Or copy `skills/nano-banana/` into your agent's skills folder by hand, for examp
 
 You also need:
 
-- [`uv`](https://docs.astral.sh/uv/), which fetches `google-genai` and Python 3.11+ on its own. Without it, install Python 3.11+ and `pip install "google-genai>=3.6,<4"`.
+- [`uv`](https://docs.astral.sh/uv/), which fetches `google-genai` and Python 3.11+ on its own. Without it, install Python 3.11+ and `pip install "google-genai>=3.8,<4"`.
 - A Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey), with billing turned on. The image models have no free tier.
 
 Give the script the key through the environment, or save it once outside any repository:
@@ -149,6 +151,13 @@ uv run --script $S "A banner with the text \"Open daily\"" --batch -n 4 --curren
 uv run --script $S --batch-result
 uv run --script $S "Same scene at dusk. Keep everything else the same." --follow-up .cache/nano-banana/20261128-101500-a-flat-illustration-2.jpg
 uv run --script $S "A logo for a bakery" -a 1:1 -n 4 --daily-limit 2
+uv run --script $S "A flat banana icon, isolated on a transparent background" -a 1:1 --background transparent
+uv run --script $S "A hero background with space for a headline on the left" -s 1920x1080
+uv run --script $S "Replace the croissant with a blueberry muffin" -i photo.jpg --mask photo-mask.png
+uv run --script $S --upscale -i photo.jpg -s 4K
+uv run --script $S --layers -i poster.png
+uv run --script $S "A poster for a coffee roastery called BEAN THERE" -a 3:4 --svg
+uv run --script $S "A thumbnail for this video" --video https://www.youtube.com/watch?v=... -a 16:9
 
 F=skills/nano-banana/scripts/finish.py
 uv run --script $F .cache/nano-banana/*-a-logo-for-a-bakery-*.jpg --grid
@@ -156,6 +165,7 @@ uv run --script $F .cache/nano-banana/hero.jpg --size 1920x1080 --format webp -o
 uv run --script $F .cache/nano-banana/hero.jpg --preset og
 uv run --script $F .cache/nano-banana/logo.jpg --transparent --preset icons -o public/
 uv run --script $F photo.jpg --mark 820,310,240,180
+uv run --script $F photo.jpg --mask-area 420,530,560,350
 
 uv run --script skills/nano-banana/scripts/gallery.py --open
 ```
@@ -169,21 +179,27 @@ A batch job waits at most 8 minutes (`--wait`), then the script exits and tells 
 
 | Option | Meaning |
 |---|---|
-| `-m 2.1 / 2 / pro / lite` | model, default `2.1` or the brand kit's |
-| `-s 512 / 1K / 2K / 4K` | resolution, default `1K` or the brand kit's (512 only on model `2`) |
-| `-a 16:9` | aspect ratio: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9; also 1:4, 4:1, 1:8, 8:1 on 2.1 and 2 |
+| `-m 3 / 2.1 / 2 / pro / lite` | model, default `3` or the brand kit's |
+| `-s 1K / 2K / 4K / 8K` | resolution, default `1K` or the brand kit's (8K only on model `3`, 512 only on model `2`); on model `3` also an exact size such as `1920x1080` |
+| `-a 16:9` | aspect ratio: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9; also 1:4, 4:1, 1:8, 8:1 on 3, 2.1 and 2 |
 | `-i photo.jpg` | input image for editing or as a reference, repeatable, max 14 |
 | `-t minimal / medium / high` | thinking level, depends on the model |
+| `--background transparent / opaque / auto` | model 3: a PNG with a real alpha channel, or a forced background |
+| `--mask mask.png` | model 3: change only the white area of a binary PNG mask in the first `-i` image |
+| `--upscale` | model 3: upscale the `-i` images or the `--follow-up` result to 2K, 4K or 8K, keeping the image |
+| `--layers [N]` | model 3: split one image into 3-6 PNG layers, the filled-in background first |
+| `--svg` | model 3: a layered SVG with editable text, plus a PNG preview |
+| `--video FILE or URL` | a video file or YouTube link as input (models 3, 2.1, 2, lite) |
 | `--search` | Google Search grounding, including image search (not on `lite`) |
 | `--follow-up [IMAGE or ID]` | continue from the last result, from a picked image (its `.txt` holds the ID), or from a given interaction |
-| `-n 4` | number of images, each billed separately |
+| `-n 4` | number of calls, each billed separately |
 | `-o folder` | output folder |
 | `--name hero` | file-name stem instead of the start of the prompt |
-| `--format png / jpeg` | output file format; 2.1, 2 and lite return only JPEG, so `png` is refused there |
+| `--format png / jpeg` | output file format; model 3 returns either, 2.1, 2 and lite only JPEG, so `png` is refused there |
 | `--prompt-file file` | read the prompt from a file |
 | `--no-store` | ask Google not to keep the interaction (this disables follow-ups on it) |
 | `--delete IMAGE or ID` | delete a stored interaction at Google |
-| `--batch` | half price, up to 24 h (models 2.1 and lite) |
+| `--batch` | half price, up to 24 h (models 3, 2.1 and lite; plain generation and edits) |
 | `--wait 8` | minutes to wait for a batch job before exiting, `0` to submit and exit |
 | `--batch-result [JOB]` | collect a batch job, by default the last one submitted into the output folder |
 | `--estimate` | print the price estimate and stop |
@@ -196,7 +212,7 @@ A batch job waits at most 8 minutes (`--wait`), then the script exits and tells 
 
 `--currency` takes the codes in the Czech National Bank's daily table: AUD, BRL, CAD, CHF, CNY, CZK, DKK, EUR, GBP, HKD, HUF, IDR, ILS, INR, ISK, JPY, KRW, MXN, MYR, NOK, NZD, PHP, PLN, RON, SEK, SGD, THB, TRY, USD, XDR, ZAR. Without a network the script uses its last cached table, or shows USD only.
 
-`finish.py` takes `--size WxH` (cover fit and crop, `--keep` picks the part that stays), `--format webp / avif / jpeg / png`, `--quality`, `--transparent [COLOR]`, `--preset icons / og`, `--background` (fill for the Apple touch icon and JPEG), `--grid` (several inputs), `--mark X,Y,W,H` and `--lock`.
+`finish.py` takes `--size WxH` (cover fit and crop, `--keep` picks the part that stays), `--format webp / avif / jpeg / png`, `--quality`, `--transparent [COLOR]`, `--preset icons / og`, `--background` (fill for the Apple touch icon and JPEG), `--grid` (several inputs; transparent images on a checkerboard), `--mark X,Y,W,H`, `--mask-area X,Y,W,H` (a mask for `--mask`) and `--lock`.
 
 `gallery.py [FOLDER] [-o page.html] [--open]` writes the HTML gallery, by default `index.html` in `.cache/nano-banana`.
 
@@ -221,27 +237,31 @@ When a site or an app needs more than one image, the skill keeps them together. 
 
 ## Models and prices
 
-Snapshot from 28 November 2026, USD per image. Thinking and input tokens come on top, usually less than a cent per image.
+Snapshot from 9 December 2026, USD per image. Thinking and input tokens come on top, usually less than a cent per image (more for layer splits and SVG, which think longer).
 
-| Model | Best for | 1K | 2K | 4K |
-|---|---|---|---|---|
-| `2.1` (`gemini-nano-banana-2.1`) | almost everything | 0.034 | 0.050 | 0.113 |
-| `2` (`gemini-3.1-flash-image`) | 512 px; deprecated by Google, no shutdown date yet | 0.067 | 0.101 | 0.151 |
-| `pro` (`gemini-3-pro-image`) | the hardest prompts, a lot of text | 0.134 | 0.134 | 0.240 |
-| `lite` (`gemini-3.1-flash-lite-image`) | many simple images, 1K only, no search | 0.034 | n/a | n/a |
+| Model | Best for | 1K | 2K | 4K | 8K |
+|---|---|---|---|---|---|
+| `3` (`gemini-nano-banana-3`) | almost everything: precise edits, transparency, masks, layers, SVG, upscaling | 0.034 | 0.050 | 0.113 | 0.340 |
+| `2.1` (`gemini-nano-banana-2.1`) | the previous default; style changes | 0.034 | 0.050 | 0.113 | n/a |
+| `2` (`gemini-3.1-flash-image`) | 512 px; deprecated by Google, no shutdown date yet | 0.067 | 0.101 | 0.151 | n/a |
+| `pro` (`gemini-3-pro-image`) | the hardest prompts, text inside photographed scenes | 0.134 | 0.134 | 0.240 | n/a |
+| `lite` (`gemini-3.1-flash-lite-image`) | many simple images, 1K only, no search | 0.034 | n/a | n/a | n/a |
 
-Prices and model data live in [`models.json`](skills/nano-banana/scripts/models.json), the one file the script reads when Google changes its [price list](https://ai.google.dev/gemini-api/docs/pricing); a test fails when the tables here and in `SKILL.md` no longer match it. `--search` is billed on top: 5,000 grounded prompts per month are free, then 14 USD per 1,000 search queries.
+A layer split bills every layer as an image (5 layers at 1K came to 0.22 USD with thinking), `--svg` the SVG and its preview as two images, and `--upscale` one image per input at the tier it reaches.
+
+Prices and model data live in [`models.json`](skills/nano-banana/scripts/models.json), the one file the script reads when Google changes its [price list](https://aistudio.google.com/docs/pricing); a test fails when the tables here and in `SKILL.md` no longer match it. `--search` is billed on top: 5,000 grounded prompts per month are free, then 14 USD per 1,000 search queries.
 
 ## Good to know
 
 - Google stores interactions so follow-ups work: 55 days on paid projects, 1 day on the free tier. Use `--no-store` for sensitive photos, or remove one afterwards with `--delete`.
-- Every generated image carries an invisible SynthID watermark.
+- Every generated image carries an invisible SynthID watermark and C2PA Content Credentials.
 - The model invents details. When a picture has to match a real species, product or building, give it 2-3 reference photos with `-i`. The skill's workflow insists on that.
 - After an error the script says whether a retry is safe. A rejected request (4xx, such as a wrong option, a missing key or a quota) was not billed. A server error or a timeout may have been, so it never retries on its own.
-- In the live checks, one 1K image on model 2.1 took 11.1-20.5 seconds (13 calls). An agent whose shell call times out loses an image it has paid for, so the skill tells it to allow enough time or run long jobs in the background.
-- The model cannot return a transparent image: it delivers JPEG, and when asked for transparency it paints a fake checkerboard. Ask for a plain background and cut it out with `finish.py --transparent`, which removes one flat color; soft shadows and gradients stay.
+- In the live checks on model 3, a 1K image, an edit or a 2K upscale took 11-14 seconds, an 8K upscale 33, an SVG 47 and a layer split 70. An agent whose shell call times out loses an image it has paid for, so the skill tells it to allow enough time or run long jobs in the background; the script itself waits up to 10 minutes for a call.
+- Model 3 returns real transparency with `--background transparent`. Models 2.1, 2 and lite cannot: they deliver JPEG and paint a fake checkerboard when asked. On those, ask for a plain background and cut it out with `finish.py --transparent`, which removes one flat color; soft shadows and gradients stay.
+- An SVG from `--svg` loaded its fonts from Google Fonts in the test. Self-host them before you put the file on a website.
 - If you publish output made with `--search`, Google requires showing its search suggestions. The script saves them next to the image.
-- To edit one of several similar things, `finish.py --mark` draws a box for the model to aim at. In a test on 2.1 the model always removed the box and kept the edit inside it, but once it did only part of the edit and once nothing. Check the result.
+- To edit one thing in a photo on model 3, make a mask with `finish.py --mask-area` and pass it with `--mask`. In a test a croissant became a muffin, and only 1.45% of the pixels outside the mask changed noticeably. On other models, `finish.py --mark` draws a box for the model to aim at; on 2.1 the model always removed the box and kept the edit inside it, but once it did only part of the edit and once nothing.
 
 ## FAQ
 

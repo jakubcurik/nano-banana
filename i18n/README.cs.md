@@ -57,6 +57,8 @@ Tenhle skill před každým voláním vypíše odhad ceny a po něm skutečnou c
 
 Verze 2 přidává, co potřebuje projekt s víc než jedním obrázkem: brand kit, který drží všechny obrázky v jednom stylu, hotové assety, které si pamatují prompt, ze kterého vznikly, favicony a ikony aplikace jedním příkazem, očíslované kontaktní archy pro porovnání variant a HTML galerii všeho, co vzniklo.
 
+Verze 2.1 dělá z Nano Banana 3 výchozí model a podporuje všechno, co přinesl: průhledné PNG, úpravy omezené maskou, zvětšení na 2K, 4K nebo 8K, rozložení obrázku do vrstev, vrstvené SVG s upravitelným textem, přesné rozměry v pixelech jako 1920x1080 a video jako vstup. Všechno z toho bylo před vydáním ověřeno naživo a skript u volání, která vracejí víc obrázků (rozložení do vrstev, zvětšení více vstupů), počítá cenu za každý vrácený obrázek.
+
 <sub>Neoficiální projekt. Nijak nesouvisí s Googlem a Google ho nepodporuje. "Nano Banana" a "Gemini" jsou názvy Googlu pro jeho obrazové modely a API.</sub>
 
 ## Ukázka
@@ -121,7 +123,7 @@ Nebo zkopíruj složku `skills/nano-banana/` ručně do složky se skilly svého
 
 Dál potřebuješ:
 
-- [`uv`](https://docs.astral.sh/uv/), který si sám stáhne `google-genai` i Python 3.11+. Bez něj nainstaluj Python 3.11+ a `pip install "google-genai>=3.6,<4"`.
+- [`uv`](https://docs.astral.sh/uv/), který si sám stáhne `google-genai` i Python 3.11+. Bez něj nainstaluj Python 3.11+ a `pip install "google-genai>=3.8,<4"`.
 - API klíč z [Google AI Studia](https://aistudio.google.com/apikey) se zapnutým placením. Obrazové modely nemají bezplatný tarif.
 
 Klíč předej skriptu přes proměnnou prostředí, nebo ho jednou ulož mimo jakýkoli repozitář:
@@ -149,6 +151,13 @@ uv run --script $S "A banner with the text \"Open daily\"" --batch -n 4 --curren
 uv run --script $S --batch-result
 uv run --script $S "Same scene at dusk. Keep everything else the same." --follow-up .cache/nano-banana/20261128-101500-a-flat-illustration-2.jpg
 uv run --script $S "A logo for a bakery" -a 1:1 -n 4 --daily-limit 2
+uv run --script $S "A flat banana icon, isolated on a transparent background" -a 1:1 --background transparent
+uv run --script $S "A hero background with space for a headline on the left" -s 1920x1080
+uv run --script $S "Replace the croissant with a blueberry muffin" -i photo.jpg --mask photo-mask.png
+uv run --script $S --upscale -i photo.jpg -s 4K
+uv run --script $S --layers -i poster.png
+uv run --script $S "A poster for a coffee roastery called BEAN THERE" -a 3:4 --svg
+uv run --script $S "A thumbnail for this video" --video https://www.youtube.com/watch?v=... -a 16:9
 
 F=skills/nano-banana/scripts/finish.py
 uv run --script $F .cache/nano-banana/*-a-logo-for-a-bakery-*.jpg --grid
@@ -156,6 +165,7 @@ uv run --script $F .cache/nano-banana/hero.jpg --size 1920x1080 --format webp -o
 uv run --script $F .cache/nano-banana/hero.jpg --preset og
 uv run --script $F .cache/nano-banana/logo.jpg --transparent --preset icons -o public/
 uv run --script $F photo.jpg --mark 820,310,240,180
+uv run --script $F photo.jpg --mask-area 420,530,560,350
 
 uv run --script skills/nano-banana/scripts/gallery.py --open
 ```
@@ -169,21 +179,27 @@ Dávková úloha čeká nejvýš 8 minut (`--wait`), pak skript skončí a napí
 
 | Volba | Význam |
 |---|---|
-| `-m 2.1 / 2 / pro / lite` | model, výchozí `2.1` nebo ten z brand kitu |
-| `-s 512 / 1K / 2K / 4K` | rozlišení, výchozí `1K` nebo to z brand kitu (512 jen u modelu `2`) |
-| `-a 16:9` | poměr stran: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9; u 2.1 a 2 i 1:4, 4:1, 1:8, 8:1 |
+| `-m 3 / 2.1 / 2 / pro / lite` | model, výchozí `3` nebo ten z brand kitu |
+| `-s 1K / 2K / 4K / 8K` | rozlišení, výchozí `1K` nebo to z brand kitu (8K jen u modelu `3`, 512 jen u modelu `2`); u modelu `3` i přesný rozměr jako `1920x1080` |
+| `-a 16:9` | poměr stran: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9; u 3, 2.1 a 2 i 1:4, 4:1, 1:8, 8:1 |
 | `-i foto.jpg` | vstupní obrázek k úpravě nebo jako vzor, lze opakovat, nejvýš 14 |
 | `-t minimal / medium / high` | úroveň přemýšlení, podle modelu |
+| `--background transparent / opaque / auto` | model 3: PNG se skutečným alfa kanálem, nebo vynucené pozadí |
+| `--mask maska.png` | model 3: změní jen bílou oblast binární PNG masky v prvním obrázku z `-i` |
+| `--upscale` | model 3: zvětší obrázky z `-i` nebo výsledek `--follow-up` na 2K, 4K nebo 8K a obrázek zachová |
+| `--layers [N]` | model 3: rozloží jeden obrázek do 3-6 PNG vrstev, jako první doplněné pozadí |
+| `--svg` | model 3: vrstvené SVG s upravitelným textem a k tomu náhled v PNG |
+| `--video FILE or URL` | videosoubor nebo odkaz na YouTube jako vstup (modely 3, 2.1, 2, lite) |
 | `--search` | vyhledávání přes Google včetně obrázků (ne u `lite`) |
 | `--follow-up [IMAGE or ID]` | navázat na poslední výsledek, na vybraný obrázek (ID je v jeho `.txt`), nebo na zadanou interakci |
-| `-n 4` | počet obrázků, každý se platí zvlášť |
+| `-n 4` | počet volání, každé se platí zvlášť |
 | `-o složka` | výstupní složka |
 | `--name hero` | začátek názvu souboru místo začátku promptu |
-| `--format png / jpeg` | formát souboru; 2.1, 2 a lite vracejí jen JPEG, takže `png` u nich skript odmítne |
+| `--format png / jpeg` | formát souboru; model 3 vrací oba, 2.1, 2 a lite jen JPEG, takže `png` u nich skript odmítne |
 | `--prompt-file soubor` | načte prompt ze souboru |
 | `--no-store` | požádá Google, aby interakci neukládal (na ni pak nejde navázat) |
 | `--delete IMAGE or ID` | smaže uloženou interakci u Googlu |
-| `--batch` | za poloviční cenu, výsledek může trvat až 24 h (modely 2.1 a lite) |
+| `--batch` | za poloviční cenu, výsledek může trvat až 24 h (modely 3, 2.1 a lite; běžné generování a úpravy) |
 | `--wait 8` | kolik minut čekat na dávkovou úlohu, než skript skončí; `0` ji jen odešle |
 | `--batch-result [JOB]` | vyzvedne dávkovou úlohu, výchozí je poslední odeslaná do výstupní složky |
 | `--estimate` | vypíše odhad ceny a skončí |
@@ -196,7 +212,7 @@ Dávková úloha čeká nejvýš 8 minut (`--wait`), pak skript skončí a napí
 
 `--currency` bere kódy z denního kurzovního lístku ČNB: AUD, BRL, CAD, CHF, CNY, CZK, DKK, EUR, GBP, HKD, HUF, IDR, ILS, INR, ISK, JPY, KRW, MXN, MYR, NOK, NZD, PHP, PLN, RON, SEK, SGD, THB, TRY, USD, XDR, ZAR. Bez sítě skript použije naposledy uložený lístek, nebo ukáže jen USD.
 
-`finish.py` umí `--size WxH` (vyplnění a ořez, `--keep` určí, která část zůstane), `--format webp / avif / jpeg / png`, `--quality`, `--transparent [COLOR]`, `--preset icons / og`, `--background` (výplň pro Apple touch icon a JPEG), `--grid` (víc vstupů), `--mark X,Y,W,H` a `--lock`.
+`finish.py` umí `--size WxH` (vyplnění a ořez, `--keep` určí, která část zůstane), `--format webp / avif / jpeg / png`, `--quality`, `--transparent [COLOR]`, `--preset icons / og`, `--background` (výplň pro Apple touch icon a JPEG), `--grid` (víc vstupů; průhledné obrázky na šachovnici), `--mark X,Y,W,H`, `--mask-area X,Y,W,H` (maska pro `--mask`) a `--lock`.
 
 `gallery.py [FOLDER] [-o page.html] [--open]` vytvoří HTML galerii, výchozí je `index.html` v `.cache/nano-banana`.
 
@@ -221,27 +237,31 @@ Když web nebo aplikace potřebuje víc obrázků, skill je drží pohromadě. P
 
 ## Modely a ceny
 
-Stav k 28. listopadu 2026, USD za obrázek. Tokeny za přemýšlení a vstup se platí navíc, obvykle méně než cent za obrázek.
+Stav k 9. prosinci 2026, USD za obrázek. Tokeny za přemýšlení a vstup se platí navíc, obvykle méně než cent za obrázek (víc u rozložení do vrstev a SVG, kde model přemýšlí déle).
 
-| Model | Nejvhodnější na | 1K | 2K | 4K |
-|---|---|---|---|---|
-| `2.1` (`gemini-nano-banana-2.1`) | skoro všechno | 0,034 | 0,050 | 0,113 |
-| `2` (`gemini-3.1-flash-image`) | 512 px; Google ho označil za zastaralý, konec zatím neoznámil | 0,067 | 0,101 | 0,151 |
-| `pro` (`gemini-3-pro-image`) | nejtěžší zadání, hodně textu | 0,134 | 0,134 | 0,240 |
-| `lite` (`gemini-3.1-flash-lite-image`) | spousta jednoduchých obrázků, jen 1K, bez vyhledávání | 0,034 | n/a | n/a |
+| Model | Nejvhodnější na | 1K | 2K | 4K | 8K |
+|---|---|---|---|---|---|
+| `3` (`gemini-nano-banana-3`) | skoro všechno: přesné úpravy, průhlednost, masky, vrstvy, SVG, zvětšování | 0,034 | 0,050 | 0,113 | 0,340 |
+| `2.1` (`gemini-nano-banana-2.1`) | předchozí výchozí model; změny stylu | 0,034 | 0,050 | 0,113 | n/a |
+| `2` (`gemini-3.1-flash-image`) | 512 px; Google ho označil za zastaralý, konec zatím neoznámil | 0,067 | 0,101 | 0,151 | n/a |
+| `pro` (`gemini-3-pro-image`) | nejtěžší zadání, text uvnitř fotografovaných scén | 0,134 | 0,134 | 0,240 | n/a |
+| `lite` (`gemini-3.1-flash-lite-image`) | spousta jednoduchých obrázků, jen 1K, bez vyhledávání | 0,034 | n/a | n/a | n/a |
 
-Ceny a údaje o modelech jsou v [`models.json`](../skills/nano-banana/scripts/models.json). Z toho jediného souboru skript ceny čte, když Google změní [ceník](https://ai.google.dev/gemini-api/docs/pricing); test selže, když tabulky tady a v `SKILL.md` přestanou souhlasit. `--search` se účtuje zvlášť: 5 000 dotazů s vyhledáváním měsíčně je zdarma, pak 14 USD za 1 000 vyhledávání.
+Při rozložení do vrstev se každá vrstva účtuje jako obrázek (5 vrstev v 1K vyšlo i s přemýšlením na 0,22 USD), `--svg` se účtuje jako dva obrázky (SVG a jeho náhled) a `--upscale` jako jeden obrázek na každý vstup, v rozlišení, na které ho zvětší.
+
+Ceny a údaje o modelech jsou v [`models.json`](../skills/nano-banana/scripts/models.json). Z toho jediného souboru skript ceny čte, když Google změní [ceník](https://aistudio.google.com/docs/pricing); test selže, když tabulky tady a v `SKILL.md` přestanou souhlasit. `--search` se účtuje zvlášť: 5 000 dotazů s vyhledáváním měsíčně je zdarma, pak 14 USD za 1 000 vyhledávání.
 
 ## Dobré vědět
 
 - Google ukládá interakce, aby šlo navazovat: na placených projektech 55 dní, na bezplatném tarifu 1 den. U citlivých fotek použij `--no-store`, nebo interakci dodatečně smaž přes `--delete`.
-- Každý vygenerovaný obrázek nese neviditelný vodoznak SynthID.
+- Každý vygenerovaný obrázek nese neviditelný vodoznak SynthID a C2PA Content Credentials.
 - Model si vymýšlí detaily. Když má obrázek odpovídat skutečnému druhu, produktu nebo budově, dej mu přes `-i` 2-3 referenční fotky. Postup skillu na tom trvá.
 - Po chybě skript řekne, jestli je bezpečné to zkusit znovu. Odmítnutý požadavek (4xx, třeba špatná volba, chybějící klíč nebo vyčerpaná kvóta) se neúčtoval. Chyba serveru nebo vypršení času se zaúčtovat mohly, proto skript nikdy neopakuje sám od sebe.
-- Při živém ověření trval jeden obrázek 1K na modelu 2.1 11,1-20,5 sekundy (13 volání). Agent, kterému vyprší časový limit příkazu, přijde o obrázek, který už zaplatil, proto mu skill říká, ať nechá dost času nebo dlouhé úlohy pustí na pozadí.
-- Model neumí vrátit průhledný obrázek: dodává JPEG a když o průhlednost požádáš, namaluje falešnou šachovnici. Řekni si o čisté pozadí a odstraň ho přes `finish.py --transparent`, který smaže jednu plochou barvu; měkké stíny a přechody zůstanou.
+- Při živém ověření na modelu 3 trval obrázek 1K, úprava nebo zvětšení na 2K 11-14 sekund, zvětšení na 8K 33, SVG 47 a rozložení do vrstev 70. Agent, kterému vyprší časový limit příkazu, přijde o obrázek, který už zaplatil, proto mu skill říká, ať nechá dost času nebo dlouhé úlohy pustí na pozadí; samotný skript čeká na jedno volání až 10 minut.
+- Model 3 vrací skutečnou průhlednost přes `--background transparent`. Modely 2.1, 2 a lite to neumí: dodávají JPEG a když o průhlednost požádáš, namalují falešnou šachovnici. U nich si řekni o čisté pozadí a odstraň ho přes `finish.py --transparent`, který smaže jednu plochou barvu; měkké stíny a přechody zůstanou.
+- SVG z `--svg` v testu načítalo písma z Google Fonts. Než soubor dáš na web, hostuj je u sebe.
 - Pokud zveřejníš výstup vytvořený přes `--search`, Google vyžaduje zobrazit návrhy vyhledávání. Skript je ukládá vedle obrázku.
-- Když chceš upravit jednu z několika podobných věcí, `finish.py --mark` nakreslí rámeček, na který se model zaměří. V testu na 2.1 model rámeček vždycky odstranil a úpravu udělal uvnitř něj, jednou ji ale provedl jen zčásti a jednou vůbec. Výsledek zkontroluj.
+- Když chceš na modelu 3 upravit jednu věc na fotce, udělej masku přes `finish.py --mask-area` a předej ji přes `--mask`. V testu se z croissantu stal muffin a mimo masku se znatelně změnilo jen 1,45 % pixelů. U ostatních modelů `finish.py --mark` nakreslí rámeček, na který se model zaměří; na 2.1 model rámeček vždycky odstranil a úpravu udělal uvnitř něj, jednou ji ale provedl jen zčásti a jednou vůbec.
 
 ## Časté otázky
 

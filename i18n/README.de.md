@@ -57,6 +57,8 @@ Dieser Skill gibt vor jedem Aufruf den geschätzten Preis aus und danach die tat
 
 Version 2 bringt mit, was ein Projekt mit mehr als einem Bild braucht: ein Brand-Kit, das alle Bilder in einem Stil hält, fertige Assets, die sich an ihren Prompt erinnern, Favicons und App-Icons mit einem einzigen Befehl, nummerierte Kontaktbögen zum Vergleichen von Varianten und eine HTML-Galerie mit allem, was generiert wurde.
 
+Version 2.1 macht Nano Banana 3 zum Standard und unterstützt alles, was es mitbringt: transparente PNGs, auf eine Maske begrenzte Bearbeitungen, Hochskalieren auf 2K, 4K oder 8K, das Zerlegen eines Bildes in Ebenen, mehrschichtiges SVG mit bearbeitbarem Text, exakte Pixelgrößen wie 1920x1080 und ein Video als Eingabe. Jede dieser Funktionen wurde vor dem Release live geprüft, und Aufrufe, die mehrere Bilder zurückgeben (eine Zerlegung in Ebenen, das Hochskalieren mehrerer Eingaben), berechnet das Skript nach jedem zurückgegebenen Bild.
+
 <sub>Inoffiziell. Nicht mit Google verbunden und nicht von Google unterstützt. „Nano Banana“ und „Gemini“ sind Googles Namen für seine Bildmodelle und die API.</sub>
 
 ## So sieht es aus
@@ -125,7 +127,7 @@ Oder kopiere `skills/nano-banana/` von Hand in den Skills-Ordner deines Agenten,
 
 Außerdem brauchst du:
 
-- [`uv`](https://docs.astral.sh/uv/), das `google-genai` und Python 3.11+ selbst holt. Ohne uv installierst du Python 3.11+ und `pip install "google-genai>=3.6,<4"`.
+- [`uv`](https://docs.astral.sh/uv/), das `google-genai` und Python 3.11+ selbst holt. Ohne uv installierst du Python 3.11+ und `pip install "google-genai>=3.8,<4"`.
 - Einen Gemini-API-Key aus [Google AI Studio](https://aistudio.google.com/apikey) mit aktivierter Abrechnung. Die Bildmodelle haben keinen kostenlosen Tarif.
 
 Gib dem Skript den Key über die Umgebung, oder speichere ihn einmal außerhalb jedes Repositorys:
@@ -155,6 +157,13 @@ uv run --script $S "A banner with the text \"Open daily\"" --batch -n 4 --curren
 uv run --script $S --batch-result
 uv run --script $S "Same scene at dusk. Keep everything else the same." --follow-up .cache/nano-banana/20261128-101500-a-flat-illustration-2.jpg
 uv run --script $S "A logo for a bakery" -a 1:1 -n 4 --daily-limit 2
+uv run --script $S "A flat banana icon, isolated on a transparent background" -a 1:1 --background transparent
+uv run --script $S "A hero background with space for a headline on the left" -s 1920x1080
+uv run --script $S "Replace the croissant with a blueberry muffin" -i photo.jpg --mask photo-mask.png
+uv run --script $S --upscale -i photo.jpg -s 4K
+uv run --script $S --layers -i poster.png
+uv run --script $S "A poster for a coffee roastery called BEAN THERE" -a 3:4 --svg
+uv run --script $S "A thumbnail for this video" --video https://www.youtube.com/watch?v=... -a 16:9
 
 F=skills/nano-banana/scripts/finish.py
 uv run --script $F .cache/nano-banana/*-a-logo-for-a-bakery-*.jpg --grid
@@ -162,6 +171,7 @@ uv run --script $F .cache/nano-banana/hero.jpg --size 1920x1080 --format webp -o
 uv run --script $F .cache/nano-banana/hero.jpg --preset og
 uv run --script $F .cache/nano-banana/logo.jpg --transparent --preset icons -o public/
 uv run --script $F photo.jpg --mark 820,310,240,180
+uv run --script $F photo.jpg --mask-area 420,530,560,350
 
 uv run --script skills/nano-banana/scripts/gallery.py --open
 ```
@@ -175,21 +185,27 @@ Ein Batch-Job wartet höchstens 8 Minuten (`--wait`), dann beendet sich das Skri
 
 | Option | Bedeutung |
 |---|---|
-| `-m 2.1 / 2 / pro / lite` | Modell, Standard `2.1` oder das des Brand-Kits |
-| `-s 512 / 1K / 2K / 4K` | Auflösung, Standard `1K` oder die des Brand-Kits (512 nur beim Modell `2`) |
-| `-a 16:9` | Seitenverhältnis: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9; bei 2.1 und 2 auch 1:4, 4:1, 1:8, 8:1 |
+| `-m 3 / 2.1 / 2 / pro / lite` | Modell, Standard `3` oder das des Brand-Kits |
+| `-s 1K / 2K / 4K / 8K` | Auflösung, Standard `1K` oder die des Brand-Kits (8K nur beim Modell `3`, 512 nur beim Modell `2`); beim Modell `3` auch eine exakte Größe wie `1920x1080` |
+| `-a 16:9` | Seitenverhältnis: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9; bei 3, 2.1 und 2 auch 1:4, 4:1, 1:8, 8:1 |
 | `-i photo.jpg` | Eingabebild zum Bearbeiten oder als Referenz, wiederholbar, maximal 14 |
 | `-t minimal / medium / high` | Thinking-Stufe, hängt vom Modell ab |
+| `--background transparent / opaque / auto` | Modell 3: ein PNG mit echtem Alphakanal oder ein erzwungener Hintergrund |
+| `--mask mask.png` | Modell 3: nur den weißen Bereich einer binären PNG-Maske im ersten `-i`-Bild ändern |
+| `--upscale` | Modell 3: die `-i`-Bilder oder das `--follow-up`-Ergebnis auf 2K, 4K oder 8K hochskalieren, das Bild bleibt erhalten |
+| `--layers [N]` | Modell 3: ein Bild in 3-6 PNG-Ebenen zerlegen, zuerst der aufgefüllte Hintergrund |
+| `--svg` | Modell 3: ein mehrschichtiges SVG mit bearbeitbarem Text, dazu eine PNG-Vorschau |
+| `--video FILE or URL` | eine Videodatei oder ein YouTube-Link als Eingabe (Modelle 3, 2.1, 2, lite) |
 | `--search` | Google-Search-Grounding, auch mit Bildersuche (nicht bei `lite`) |
 | `--follow-up [IMAGE or ID]` | an das letzte Ergebnis, an ein ausgewähltes Bild (die ID steht in seiner `.txt`) oder an eine angegebene Interaktion anknüpfen |
-| `-n 4` | Anzahl der Bilder, jedes wird einzeln berechnet |
+| `-n 4` | Anzahl der Aufrufe, jeder wird einzeln berechnet |
 | `-o Ordner` | Ausgabeordner |
 | `--name hero` | Anfang des Dateinamens statt des Prompt-Anfangs |
-| `--format png / jpeg` | Dateiformat; 2.1, 2 und lite liefern nur JPEG, deshalb wird `png` dort abgelehnt |
+| `--format png / jpeg` | Dateiformat; Modell 3 liefert beides, 2.1, 2 und lite nur JPEG, deshalb wird `png` dort abgelehnt |
 | `--prompt-file Datei` | liest den Prompt aus einer Datei |
 | `--no-store` | Google bitten, die Interaktion nicht zu speichern (daran lässt sich dann nicht anknüpfen) |
 | `--delete IMAGE or ID` | eine gespeicherte Interaktion bei Google löschen |
-| `--batch` | halber Preis, dauert bis zu 24 h (Modelle 2.1 und lite) |
+| `--batch` | halber Preis, dauert bis zu 24 h (Modelle 3, 2.1 und lite; einfache Generierung und Bearbeitungen) |
 | `--wait 8` | so viele Minuten auf einen Batch-Job warten, bevor das Skript endet; `0` schickt ihn nur ab |
 | `--batch-result [JOB]` | einen Batch-Job abholen, standardmäßig den zuletzt in den Ausgabeordner abgeschickten |
 | `--estimate` | gibt die Preisschätzung aus und stoppt |
@@ -202,7 +218,7 @@ Ein Batch-Job wartet höchstens 8 Minuten (`--wait`), dann beendet sich das Skri
 
 `--currency` akzeptiert die Codes aus der Tagestabelle der Tschechischen Nationalbank: AUD, BRL, CAD, CHF, CNY, CZK, DKK, EUR, GBP, HKD, HUF, IDR, ILS, INR, ISK, JPY, KRW, MXN, MYR, NOK, NZD, PHP, PLN, RON, SEK, SGD, THB, TRY, USD, XDR, ZAR. Ohne Netzwerk nimmt das Skript die zuletzt zwischengespeicherte Tabelle oder zeigt nur USD.
 
-`finish.py` kennt `--size WxH` (füllend skalieren und zuschneiden, `--keep` wählt den Teil, der bleibt), `--format webp / avif / jpeg / png`, `--quality`, `--transparent [COLOR]`, `--preset icons / og`, `--background` (Füllfarbe für das Apple Touch Icon und JPEG), `--grid` (mehrere Eingaben), `--mark X,Y,W,H` und `--lock`.
+`finish.py` kennt `--size WxH` (füllend skalieren und zuschneiden, `--keep` wählt den Teil, der bleibt), `--format webp / avif / jpeg / png`, `--quality`, `--transparent [COLOR]`, `--preset icons / og`, `--background` (Füllfarbe für das Apple Touch Icon und JPEG), `--grid` (mehrere Eingaben; transparente Bilder auf Schachbrettmuster), `--mark X,Y,W,H`, `--mask-area X,Y,W,H` (eine Maske für `--mask`) und `--lock`.
 
 `gallery.py [FOLDER] [-o page.html] [--open]` schreibt die HTML-Galerie, standardmäßig `index.html` in `.cache/nano-banana`.
 
@@ -233,27 +249,31 @@ Braucht eine Website oder App mehr als ein Bild, hält der Skill sie zusammen. D
 
 ## Modelle und Preise
 
-Stand 28. November 2026, USD pro Bild. Thinking- und Eingabe-Tokens kommen dazu, meist weniger als ein Cent pro Bild.
+Stand 9. Dezember 2026, USD pro Bild. Thinking- und Eingabe-Tokens kommen dazu, meist weniger als ein Cent pro Bild (mehr bei Zerlegungen in Ebenen und SVG, bei denen das Modell länger nachdenkt).
 
-| Modell | Am besten für | 1K | 2K | 4K |
-|---|---|---|---|---|
-| `2.1` (`gemini-nano-banana-2.1`) | fast alles | 0,034 | 0,050 | 0,113 |
-| `2` (`gemini-3.1-flash-image`) | 512 px; von Google als veraltet markiert, noch kein Abschaltdatum | 0,067 | 0,101 | 0,151 |
-| `pro` (`gemini-3-pro-image`) | die schwierigsten Prompts, viel Text | 0,134 | 0,134 | 0,240 |
-| `lite` (`gemini-3.1-flash-lite-image`) | viele einfache Bilder, nur 1K, keine Suche | 0,034 | n/a | n/a |
+| Modell | Am besten für | 1K | 2K | 4K | 8K |
+|---|---|---|---|---|---|
+| `3` (`gemini-nano-banana-3`) | fast alles: präzise Bearbeitungen, Transparenz, Masken, Ebenen, SVG, Hochskalieren | 0,034 | 0,050 | 0,113 | 0,340 |
+| `2.1` (`gemini-nano-banana-2.1`) | der bisherige Standard; Stiländerungen | 0,034 | 0,050 | 0,113 | n/a |
+| `2` (`gemini-3.1-flash-image`) | 512 px; von Google als veraltet markiert, noch kein Abschaltdatum | 0,067 | 0,101 | 0,151 | n/a |
+| `pro` (`gemini-3-pro-image`) | die schwierigsten Prompts, Text in fotografierten Szenen | 0,134 | 0,134 | 0,240 | n/a |
+| `lite` (`gemini-3.1-flash-lite-image`) | viele einfache Bilder, nur 1K, keine Suche | 0,034 | n/a | n/a | n/a |
 
-Preise und Modelldaten stehen in [`models.json`](../skills/nano-banana/scripts/models.json). Aus dieser einen Datei liest das Skript die Preise, wenn Google seine [Preisliste](https://ai.google.dev/gemini-api/docs/pricing) ändert; ein Test schlägt fehl, wenn die Tabellen hier und in `SKILL.md` nicht mehr dazu passen. `--search` wird zusätzlich berechnet: 5.000 Prompts mit Grounding pro Monat sind kostenlos, danach kosten 1.000 Suchanfragen 14 USD.
+Eine Zerlegung in Ebenen berechnet jede Ebene als Bild (5 Ebenen in 1K kamen mit Thinking auf 0,22 USD), `--svg` das SVG und seine Vorschau als zwei Bilder und `--upscale` ein Bild pro Eingabe in der Stufe, die es erreicht.
+
+Preise und Modelldaten stehen in [`models.json`](../skills/nano-banana/scripts/models.json). Aus dieser einen Datei liest das Skript die Preise, wenn Google seine [Preisliste](https://aistudio.google.com/docs/pricing) ändert; ein Test schlägt fehl, wenn die Tabellen hier und in `SKILL.md` nicht mehr dazu passen. `--search` wird zusätzlich berechnet: 5.000 Prompts mit Grounding pro Monat sind kostenlos, danach kosten 1.000 Suchanfragen 14 USD.
 
 ## Gut zu wissen
 
 - Google speichert Interaktionen, damit Folgeaufrufe funktionieren: 55 Tage bei bezahlten Projekten, 1 Tag im kostenlosen Tarif. Nutze `--no-store` für sensible Fotos oder lösche eine Interaktion nachträglich mit `--delete`.
-- Jedes generierte Bild trägt ein unsichtbares SynthID-Wasserzeichen.
+- Jedes generierte Bild trägt ein unsichtbares SynthID-Wasserzeichen und C2PA Content Credentials.
 - Das Modell erfindet Details. Wenn ein Bild zu einer echten Art, einem echten Produkt oder Gebäude passen muss, gib ihm per `-i` 2-3 Referenzfotos. Der Ablauf des Skills besteht darauf.
 - Nach einem Fehler sagt das Skript, ob ein neuer Versuch sicher ist. Eine abgelehnte Anfrage (4xx, etwa eine falsche Option, ein fehlender Key oder ein Kontingent) wurde nicht berechnet. Ein Serverfehler oder ein Timeout kann berechnet worden sein, deshalb wiederholt das Skript nie von selbst.
-- In den Live-Tests dauerte ein 1K-Bild mit Modell 2.1 11,1-20,5 Sekunden (13 Aufrufe). Ein Agent, dessen Shell-Aufruf ins Timeout läuft, verliert ein bereits bezahltes Bild, deshalb sagt ihm der Skill, genug Zeit einzuplanen oder lange Jobs im Hintergrund laufen zu lassen.
-- Das Modell kann kein transparentes Bild liefern: Es gibt JPEG aus, und bittet man um Transparenz, malt es ein falsches Schachbrettmuster. Bitte um einen schlichten Hintergrund und stelle mit `finish.py --transparent` frei, das eine flache Farbe entfernt; weiche Schatten und Verläufe bleiben.
+- In den Live-Tests mit Modell 3 dauerten ein 1K-Bild, eine Bearbeitung oder ein Hochskalieren auf 2K 11-14 Sekunden, ein Hochskalieren auf 8K 33, ein SVG 47 und eine Zerlegung in Ebenen 70. Ein Agent, dessen Shell-Aufruf ins Timeout läuft, verliert ein bereits bezahltes Bild, deshalb sagt ihm der Skill, genug Zeit einzuplanen oder lange Jobs im Hintergrund laufen zu lassen; das Skript selbst wartet bis zu 10 Minuten auf einen Aufruf.
+- Modell 3 liefert mit `--background transparent` echte Transparenz. Die Modelle 2.1, 2 und lite können das nicht: Sie geben JPEG aus und malen, wenn man um Transparenz bittet, ein falsches Schachbrettmuster. Bitte dort um einen schlichten Hintergrund und stelle mit `finish.py --transparent` frei, das eine flache Farbe entfernt; weiche Schatten und Verläufe bleiben.
+- Ein SVG aus `--svg` hat im Test seine Schriften von Google Fonts geladen. Hoste sie selbst, bevor du die Datei auf eine Website stellst.
 - Wenn du Ergebnisse veröffentlichst, die mit `--search` entstanden sind, verlangt Google, dass du seine Suchvorschläge anzeigst. Das Skript speichert sie neben dem Bild.
-- Um eines von mehreren ähnlichen Dingen zu bearbeiten, zeichnet `finish.py --mark` einen Rahmen, auf den das Modell zielen kann. In einem Test mit 2.1 hat das Modell den Rahmen immer entfernt und die Änderung innerhalb davon gehalten, einmal aber nur einen Teil der Änderung ausgeführt und einmal gar nichts. Prüfe das Ergebnis.
+- Um auf Modell 3 eine einzelne Sache in einem Foto zu bearbeiten, erstelle mit `finish.py --mask-area` eine Maske und übergib sie mit `--mask`. In einem Test wurde aus einem Croissant ein Muffin, und außerhalb der Maske veränderten sich nur 1,45 % der Pixel merklich. Bei den anderen Modellen zeichnet `finish.py --mark` einen Rahmen, auf den das Modell zielen kann; bei 2.1 hat das Modell den Rahmen immer entfernt und die Änderung innerhalb davon gehalten, einmal aber nur einen Teil der Änderung ausgeführt und einmal gar nichts.
 
 <a id="faq"></a>
 

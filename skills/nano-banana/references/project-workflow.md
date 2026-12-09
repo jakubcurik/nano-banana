@@ -25,7 +25,7 @@ An optional file in the project (usually its root) that keeps every image of the
     "backgrounds are a single flat color from the palette"
   ],
   "references": ["brand/mascot.jpg", "brand/style-sample.jpg"],
-  "model": "2.1",
+  "model": "3",
   "size": "2K",
   "aspect": "16:9",
   "assets_dir": "public/images"
@@ -68,7 +68,7 @@ uv run --script <skill-dir>/scripts/finish.py .cache/nano-banana/20261128-101500
       "finish": {"format": "webp", "keep": "center", "quality": 82, "size": "1920x1080"},
       "inputs": ["brand/mascot.jpg"],
       "interaction_id": "v1_...",
-      "model": "2.1",
+      "model": "3",
       "prompt": "A flat vector hero illustration of ...",
       "sha256": "...",
       "size": "2K",
@@ -110,8 +110,8 @@ Steps:
 
 ## 4. Icons and social images
 
-- `finish.py master.jpg --preset icons -o public/` writes `favicon.ico` (16, 32 and 48 px), `apple-touch-icon.png` (180 px), `icon-192.png` and `icon-512.png`, and prints the `<link>` tags and the manifest `icons` entry. A non-square master is center-cropped; a master under 512 px is scaled up (with a warning), so generate it with `-a 1:1` at 1K or more. iOS paints transparency black, so `apple-touch-icon.png` gets `--background` (default white). Combine with `--transparent` for a logo on a flat background.
-- `finish.py hero.jpg --preset og` writes a 1200 x 630 WebP (or `--format png`). Generate it with `-a 16:9 -s 2K`; keep text away from the edges, as some apps crop the image further.
+- Generate the icon master on model 3 with `-a 1:1 -s 1K --background transparent` (a real alpha channel), then `finish.py master.png --preset icons -o public/` writes `favicon.ico` (16, 32 and 48 px), `apple-touch-icon.png` (180 px), `icon-192.png` and `icon-512.png`, and prints the `<link>` tags and the manifest `icons` entry. A non-square master is center-cropped; a master under 512 px is scaled up (with a warning), so generate it with `-a 1:1` at 1K or more. iOS paints transparency black, so `apple-touch-icon.png` gets `--background` (default white). On other models, combine with `--transparent` for a logo on a flat background.
+- `finish.py hero.jpg --preset og` writes a 1200 x 630 WebP (or `--format png`). Generate it with `-a 16:9 -s 2K`, or exactly with `-s 1200x630` on model 3 (billed as 1K); keep text away from the edges, as some apps crop the image further.
 
 ## 5. Gallery of everything generated
 
@@ -119,7 +119,7 @@ Steps:
 uv run --script <skill-dir>/scripts/gallery.py [.cache/nano-banana] [--open]
 ```
 
-Writes `index.html` into the folder (git ignores it there): one file with inline CSS and JavaScript and no outside requests. It shows the images newest first with prompt, model, size, cost, duration and pixel size, filters by text, model and size, links each follow-up to the image it continued, lists batch jobs that are not collected yet, and copies the prompt or a command that repeats the run. Offer it when the user loses track of many variants.
+Writes `index.html` into the folder (git ignores it there): one file with inline CSS and JavaScript and no outside requests. It shows the images newest first (SVG files too) with prompt, model, size, task, cost, duration and pixel size, marks the parts of a layer split, filters by text, model and size, links each follow-up to the image it continued, lists batch jobs that are not collected yet, and copies the prompt or a command that repeats the run. Offer it when the user loses track of many variants.
 
 ## 6. Spending ledger and daily limit
 
