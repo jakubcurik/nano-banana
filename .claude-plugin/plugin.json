@@ -1,12 +1,12 @@
 {
   "name": "nano-banana",
-  "description": "Generate and edit images with Google's Nano Banana models (Gemini API): price estimate before every call, real cost after, a spending ledger with a daily limit, web finishing (icons, Open Graph, transparency), a project brand kit and asset lockfile, a tested workflow and a prompting guide.",
-  "version": "2.0.0",
+  "description": "Generate and edit images with Google's Nano Banana models (Gemini API), Nano Banana 3 by default: price estimate before every call, real cost after, a spending ledger with a daily limit, transparent PNGs, masked edits, layers, layered SVG and upscaling to 8K, web finishing (icons, Open Graph), a project brand kit and asset lockfile, a tested workflow and a prompting guide.",
+  "version": "2.1.0",
   "author": {
     "name": "jakubcurik"
   },
   "homepage": "https://github.com/jakubcurik/nano-banana",
   "repository": "https://github.com/jakubcurik/nano-banana",
   "license": "MIT",
-  "keywords": ["image-generation", "ai-image-generation", "text-to-image", "image-editing", "generative-ai", "gemini", "gemini-api", "nano-banana", "nano-banana-2", "nano-banana-pro", "claude-code", "agent-skills", "ai-agents", "skill", "cost-estimate"]
+  "keywords": ["image-generation", "ai-image-generation", "text-to-image", "image-editing", "generative-ai", "gemini", "gemini-api", "nano-banana", "nano-banana-3", "nano-banana-2", "nano-banana-pro", "claude-code", "agent-skills", "ai-agents", "skill", "cost-estimate"]
 }
